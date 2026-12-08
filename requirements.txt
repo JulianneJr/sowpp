@@ -1,0 +1,11 @@
+daft==0.7.26
+ray[data]==2.61.0
+duckdb==2.0.1
+pyarrow
+pillow
+numpy
+matplotlib
+reportlab
+imageio
+imageio-ffmpeg
+psutil

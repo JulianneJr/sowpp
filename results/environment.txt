@@ -1,0 +1,8 @@
+Recorded: 2026-12-08 (UTC)
+Host: Linux x86_64; Intel Xeon 2.60 GHz; 2 CPUs; approximately 3.8 GiB RAM
+Python 3.11.2
+daft 0.7.26 ray 2.61.0 duckdb 2.0.1 pyarrow 25.0.1
+Trials: fixed engine order, three fresh processes per cell; page cache not cleared
+Synthetic dataset: seed 17, 60 rows, 1228355 encoded bytes
+
+Local serialization: 30 fresh-process trials using same host, packages, generated input and fixed order; temporary directory and uncontrolled OS cache.
