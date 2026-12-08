@@ -1,0 +1,26 @@
+# Core scientific stack
+numpy>=1.26
+pandas>=2.1
+pyarrow>=14
+pillow>=10
+matplotlib>=3.8
+psutil>=5.9
+soundfile>=0.12
+duckdb>=0.10
+polars>=0.20
+pymupdf>=1.24
+
+# Engines under comparison
+daft==0.7.26
+ray[data]==2.61.0
+dask[dataframe]>=2024.4
+
+# Media I/O (video / audio decode; bundles an ffmpeg binary)
+av>=12
+imageio-ffmpeg>=0.5
+soundfile>=0.12
+
+# Paper toolchain (pure-python Typst compiler; no system LaTeX needed)
+typst>=0.12
+grpcio>=1.60        # needed by Ray's memory summary (object-store accounting)
+dask[distributed]>=2024.4
