@@ -21,6 +21,28 @@ PAPER = ROOT / "paper"
 OUT = PAPER / "sowpp-paper.pdf"
 
 
+def _pin_pdf_metadata(path: Path) -> None:
+    """Rewrite the PDF with a fixed timestamp and no incremental update.
+
+    Typst stamps the wall clock, so an unmodified rebuild always differs by a few
+    bytes.  A full rewrite (not ``saveIncr``) keeps the file byte-stable.
+    """
+    doc = pymupdf.open(path)
+    meta = doc.metadata or {}
+    meta.update({"creationDate": "D:20260101000000Z",
+                 "modDate": "D:20260101000000Z"})
+    doc.set_metadata(meta)
+    # Typst also writes an XMP stream that carries the same wall clock, so the
+    # Metadata entry has to go for the file to be byte-stable.
+    cat = doc.pdf_catalog()
+    if doc.xref_get_key(cat, "Metadata")[0] == "xref":
+        doc.xref_set_key(cat, "Metadata", "null")
+    tmp = path.with_suffix(".tmp.pdf")
+    doc.save(tmp, garbage=3, deflate=True, no_new_id=True)
+    doc.close()
+    tmp.replace(path)
+
+
 def main() -> int:
     # the generated table lives with the results; mirror it into paper/ so the
     # document tree is self-contained for Typst
@@ -35,6 +57,10 @@ def main() -> int:
     for w in warnings:
         print("typst warning:", w)
 
+    # Typst stamps the wall clock into the PDF, which makes every rebuild show up
+    # as a diff.  Pin it so the committed PDF is byte-stable; the paper's content
+    # has no timestamps of its own.
+    _pin_pdf_metadata(OUT)
     doc = pymupdf.open(OUT)
     text = "\n".join(p.get_text() for p in doc)
     problems = []
