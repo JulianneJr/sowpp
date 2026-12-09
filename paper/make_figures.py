@@ -14,6 +14,10 @@ from pathlib import Path
 
 import matplotlib
 matplotlib.use("Agg")
+# Reproducible artefacts: matplotlib writes a creation timestamp and a random
+# trailer /ID into every PDF, so a rebuild would always show as a git diff even
+# when no number changed.
+matplotlib.rcParams["pdf.compression"] = 6
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.ticker import FuncFormatter
@@ -115,6 +119,14 @@ LADDER = ["images", "images_x2", "images_x4", "images_x8", "images_x16", "images
 # --------------------------------------------------------------------------- #
 #                                  accessors                                  #
 # --------------------------------------------------------------------------- #
+def save(fig, name: str) -> None:
+    """Save a figure with fixed metadata so rebuilds are byte-identical."""
+    fig.savefig(FIG / name, metadata={"CreationDate": None,
+                                      "ModDate": None,
+                                      "Producer": None, "Creator": None})
+    plt.close(fig)
+
+
 def cells() -> dict:
     return json.loads((TAB / "cells.json").read_text())
 
@@ -191,8 +203,7 @@ def fig_selectivity(c: dict, wl: str, field: str, ylabel: str, fname: str,
         ax.yaxis.set_minor_formatter(FuncFormatter(lambda v, p: ""))
     ax.grid(True, axis="y", which="major")
     ax.legend(loc="best", handlelength=1.5, borderaxespad=0.15, ncol=1)
-    fig.savefig(FIG / fname)
-    plt.close(fig)
+    save(fig, fname)
 
 
 def fig_exchange(c: dict) -> None:
@@ -231,8 +242,7 @@ def fig_exchange(c: dict) -> None:
     axes[0].legend(loc="lower left", fontsize=5.6, handlelength=1.2,
                    borderaxespad=0.15)
     fig.tight_layout(pad=0.3)
-    fig.savefig(FIG / "fig_exchange_bytes.pdf")
-    plt.close(fig)
+    save(fig, "fig_exchange_bytes.pdf")
 
 
 def fig_time(c: dict, wl: str, fname: str) -> None:
@@ -273,8 +283,7 @@ def fig_ladder(c: dict) -> None:
     ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.30), ncol=3,
               fontsize=5.8, handlelength=1.1, frameon=False,
               columnspacing=0.9, borderaxespad=0.0)
-    fig.savefig(FIG / "fig_memory_ladder.pdf")
-    plt.close(fig)
+    save(fig, "fig_memory_ladder.pdf")
 
 
 def fig_ablation(c: dict) -> None:
@@ -306,8 +315,7 @@ def fig_ablation(c: dict) -> None:
                    fontsize=5.8, handlelength=1.0, frameon=False,
                    columnspacing=0.8, borderaxespad=0.0)
     fig.tight_layout(pad=0.3)
-    fig.savefig(FIG / "fig_ablation.pdf")
-    plt.close(fig)
+    save(fig, "fig_ablation.pdf")
 
 
 def fig_modalities(c: dict) -> None:
@@ -332,8 +340,7 @@ def fig_modalities(c: dict) -> None:
     ax.legend(loc="upper center", bbox_to_anchor=(0.5, 1.18), ncol=2,
               fontsize=6.0, handlelength=1.0, frameon=False,
               columnspacing=1.0)
-    fig.savefig(FIG / "fig_modalities.pdf")
-    plt.close(fig)
+    save(fig, "fig_modalities.pdf")
 
 
 def fig_blobsize(c: dict) -> None:
@@ -367,8 +374,7 @@ def fig_blobsize(c: dict) -> None:
     ax.set_ylabel("Speed-up vs baseline")
     ax.set_ylim(1.2, 2.15)
     ax.grid(True, axis="y")
-    fig.savefig(FIG / "fig_blobsize.pdf")
-    plt.close(fig)
+    save(fig, "fig_blobsize.pdf")
 
 
 def fig_architecture() -> None:
@@ -424,8 +430,7 @@ def fig_architecture() -> None:
                 arrowprops=dict(arrowstyle="-|>", lw=0.7, color="0.4",
                                 linestyle=":", shrinkA=0, shrinkB=0))
     ax.text(37.6, 14.0, "refcount drop", fontsize=5.4, color="0.35")
-    fig.savefig(FIG / "fig_architecture.pdf")
-    plt.close(fig)
+    save(fig, "fig_architecture.pdf")
 
 
 # --------------------------------------------------------------------------- #
