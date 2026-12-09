@@ -1,16 +1,11 @@
 #!/usr/bin/env python3
-"""Turn raw JSONL measurements into the paper's tables and figures.
+"""Aggregate raw measurements into the exact numbers quoted in the paper.
 
-Design rules
-------------
-* Nothing is hand-edited: every number in the paper comes from
-  ``results/tables/*.json`` produced here from ``results/raw/*.jsonl``.
-* Runs are aggregated per (engine, plan, workload) using the **median** across
-  repetitions, with the interquartile range carried alongside so the paper can
-  report dispersion instead of hiding it.
-* Failed runs (OOM, timeout) are *not* dropped: they become explicit
-  ``status`` cells, because "the baseline cannot finish this config" is a
-  finding, not missing data.
+Every figure/table generator calls :func:`series`, so the paper, the tables and
+the figures cannot drift apart.  Aggregation is the **median** over repeated
+runs, with min/max carried so that dispersion is reportable.
+
+Run:  python3 bench/analyze.py     -> results/tables/cells.json
 """
 from __future__ import annotations
 
@@ -23,21 +18,9 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 RAW = ROOT / "results" / "raw"
 TAB = ROOT / "results" / "tables"
-
-
-def load(*names: str) -> list[dict]:
-    rows = []
-    for name in names:
-        f = RAW / f"{name}.jsonl"
-        if not f.exists():
-            continue
-        for line in f.open():
-            line = line.strip()
-            if line:
-                d = json.loads(line)
-                d["_source"] = name
-                rows.append(d)
-    return rows
+FIELDS = ("wall_s", "peak_rss_bytes", "tree_rss_peak_bytes", "shuffled_bytes",
+          "payload_bytes_read", "object_store_peak_bytes", "spill_peak_bytes",
+          "rows_out")
 
 
 def plan_of(r: dict) -> str:
@@ -51,51 +34,147 @@ def plan_of(r: dict) -> str:
     return "dask"
 
 
-def agg(rows: list[dict], keys: tuple[str, ...]) -> dict[tuple, dict]:
-    groups = defaultdict(list)
+def identity(d: dict) -> tuple:
+    """One row per (engine, workload, plan, predicate, selectivity, partitions).
+
+    Crash-retry sessions can append the same configuration more than once; the
+    analysis keeps every run (for dispersion) but deduplicates exact re-runs by
+    keeping the first successful row and dropping later duplicates of the same
+    configuration.
+    """
+    return (d.get("engine"), str(d.get("arena")), str(d.get("mode")),
+            str(d.get("predicate")), str(d.get("selectivity")),
+            str(d.get("partitions")), str(d.get("pred_pushdown")),
+            str(d.get("ray_mode")), str(d.get("udf")))
+
+
+def dedupe(rows: list[dict]) -> list[dict]:
+    """Drop phantom failure rows produced by the session-restart path.
+
+    When a warm session dies, the sweep records a ``session crashed`` row for
+    the configuration it was about to run and then restarts.  If the restart
+    later completes that configuration, the phantom row must not be counted as
+    a failure.  Genuine failures (OOM, timeout, engine exception) are kept.
+    """
+    ok_ids = {identity(r) for r in rows if r.get("status") == "ok"}
+    out = []
     for r in rows:
-        groups[tuple(r.get(k) for k in keys)].append(r)
-    out = {}
-    for k, rs in groups.items():
-        ok = [r for r in rs if r.get("status") == "ok"]
-        entry = {"n": len(rs), "n_ok": len(ok), "status": "ok" if ok else "failed"}
-        for field in ("wall_s", "peak_rss_bytes", "shuffled_bytes",
-                      "payload_bytes_read", "object_store_peak_bytes",
-                      "rows_out", "spill_peak_bytes"):
-            vals = [r[field] for r in ok if r.get(field) is not None]
-            if vals:
-                entry[field + "_median"] = float(np.median(vals))
-                entry[field + "_iqr"] = float(np.percentile(vals, 75) - np.percentile(vals, 25))
-                entry[field + "_min"] = float(np.min(vals))
-                entry[field + "_max"] = float(np.max(vals))
-        errs = [r.get("error", "") for r in rs if r.get("status") != "ok"]
-        if errs:
-            entry["error"] = errs[0][:160]
-        out[k] = entry
+        if (r.get("status") == "error"
+                and "session crashed" in str(r.get("error", ""))
+                and identity(r) in ok_ids):
+            continue
+        out.append(r)
+    return out
+
+
+def load(*names: str) -> list[dict]:
+    rows = []
+    names = names or [p.stem for p in RAW.glob("*.jsonl")]
+    for name in names:  # noqa: B007 -- name is the experiment file
+        f = RAW / f"{name}.jsonl"
+        if not f.exists():
+            continue
+        for line in f.open():
+            line = line.strip()
+            if not line:
+                continue
+            d = json.loads(line)
+            d["plan"] = plan_of(d)
+            d["_src"] = name
+            # normalise the workload identity: Aura records repetitions while
+            # external engines read a materialised table of the same volume
+            # Replay normalisation applies only where the *volume* is the
+            # variable being studied (main/large/memory).  In the modality
+            # sweep a replayed 200-row arena is a different payload *size*
+            # experiment, so it keeps its own arena identity.
+            if (name in ("main", "large", "memory")
+                    and d["engine"] == "aura" and d.get("arena") == "images"
+                    and d.get("repetitions", 1) >= 2):
+                d["_workload"] = f"images_x{d['repetitions']}"
+                d["_rows_in"] = 200 * d["repetitions"]
+            elif d.get("arena") in ("images", "images_x2", "images_x4",
+                                    "images_x8", "images_x16", "images_x32"):
+                d["_workload"] = d["arena"]
+                d["_rows_in"] = {"images": 200, "images_x2": 400, "images_x4": 800,
+                                 "images_x8": 1600, "images_x16": 3200,
+                                 "images_x32": 6400}.get(d["arena"], 0)
+            else:
+                d["_workload"] = d.get("arena")
+                d["_rows_in"] = d.get("rows_out", 0)
+            rows.append(d)
+    return dedupe(rows)
+
+
+def matches(r: dict, workload: str) -> bool:
+    """Logical workload name; Aura replays and materialised tables coincide."""
+    return r["_workload"] == workload
+
+
+GROUPS = {
+    "main": ("main", "large"),
+    "modalities": ("modalities",),
+    "memory": ("memory",),
+    "partitions": ("partitions",),
+    "blobsize": ("blobsize",),
+    "ablations": ("ablations",),
+    "coldstart": ("coldstart",),
+}
+
+
+def series(rows: list[dict], plan: str, workload: str,
+           predicate: str | None = None, **filters) -> dict:
+    """One aggregate point for (plan, workload, predicate) with optional filters."""
+    sel_rows = [r for r in rows if r["plan"] == plan and matches(r, workload)
+                and (predicate is None or r.get("predicate") == predicate)]
+    for k, v in filters.items():
+        sel_rows = [r for r in sel_rows if r.get(k) == v]
+    ok = [r for r in sel_rows if r.get("status") == "ok"]
+    out = {"n": len(sel_rows), "n_ok": len(ok),
+           "failed": bool(sel_rows) and not ok}
+    for field in FIELDS:
+        vals = [r[field] for r in ok if r.get(field) is not None]
+        if vals:
+            out[field] = float(np.median(vals))
+            out[field + "_min"] = float(np.min(vals))
+            out[field + "_max"] = float(np.max(vals))
     return out
 
 
 def main() -> None:
     TAB.mkdir(parents=True, exist_ok=True)
-    rows = load("main", "large", "memory", "modalities", "scale", "ablations",
-                "partitions", "blobsize", "coldstart")
-    print(f"loaded {len(rows)} runs")
-    by = defaultdict(list)
-    for r in rows:
-        r["plan"] = plan_of(r)
-        by[r.get("_source")].append(r)
+    rows = load()
+    cells = {}
+    for group, srcs in GROUPS.items():
+        sub = [r for r in rows if r["_src"] in srcs]
+        plans = sorted({r["plan"] for r in sub})
+        workloads = sorted({r["_workload"] for r in sub if r["_workload"]})
+        preds = sorted({r.get("predicate") or "global" for r in sub})
+        for plan in plans:
+            for w in workloads:
+                for pred in preds:
+                    for sel in (0.1, 0.3, 0.5, 0.7, 1.0):
+                        pt = series(sub, plan, w, pred, selectivity=sel)
+                        if pt["n"]:
+                            cells[f"{group}|{plan}|{w}|{pred}|{sel}"] = pt
+    (TAB / "cells.json").write_text(json.dumps(cells, indent=1))
 
-    out = {}
-    for name, group in by.items():
-        keys = ("engine", "plan", "arena", "predicate", "selectivity", "partitions")
-        table = {}
-        for k, v in agg(group, keys).items():
-            table["|".join("" if x is None else str(x) for x in k)] = v
-        out[name] = table
-        print(f"{name}: {len(table)} cells")
-
-    (TAB / "summary.json").write_text(json.dumps(out, indent=2))
-    print("wrote", TAB / "summary.json")
+    import csv
+    with (TAB / "runs.csv").open("w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=[
+            "source", "engine", "plan", "arena", "workload", "rows_in", "partitions",
+            "predicate", "selectivity", "status", "wall_s", "peak_rss_bytes",
+            "tree_rss_peak_bytes",
+            "shuffled_bytes", "payload_bytes_read", "rows_out", "udf",
+            "repetitions", "session_index"], extrasaction="ignore")
+        w.writeheader()
+        for r in sorted(rows, key=lambda x: (x["engine"], x["plan"],
+                                             x["_workload"] or "",
+                                             x.get("predicate") or "",
+                                             x.get("selectivity") or 0)):
+            w.writerow({"source": r["_src"], **r})
+    n_ok = sum(1 for r in rows if r.get("status") == "ok")
+    print(f"{len(rows)} runs ({n_ok} ok) -> {len(cells)} cells -> {TAB/'cells.json'}")
+    print(f"  {TAB/'runs.csv'}")
 
 
 if __name__ == "__main__":

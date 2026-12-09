@@ -26,12 +26,12 @@ exchange and in *when* payloads are materialised:
     workload.
 
 ``pointer_first_eager`` (ablation A1: eager dereference)
-    Rows carry a 24-byte pointer tuple through the exchange, but the reduce
+    Rows carry a 28-byte pointer tuple through the exchange, but the reduce
     task dereferences every pointer before filtering.  Isolates the value of
     *late* materialisation from the value of *pointer-only* exchange.
 
 ``pointer_first`` (this paper's contribution)
-    Rows carry a 24-byte pointer tuple; the reduce task evaluates the predicate
+    Rows carry a 28-byte pointer tuple; the reduce task evaluates the predicate
     on metadata, dereferences only survivors, one morsel at a time, and
     **unpins dropped rows immediately** so the arena can reclaim them with no
     global GC pass.
@@ -74,7 +74,7 @@ from .udf import get_udf
 
 BATCH_ROWS = 512                      # morsel size in rows
 FRAME_PREFIX = struct.Struct("<I")    # payload/pointer frame length
-PTR_FRAME = struct.Struct("<IdIIf")   # id, part, arena offset, length, score
+PTR_FRAME = struct.Struct("<IdIIIf")  # logical id, part, arena slot, offset, length, score
 BASE_FRAME = struct.Struct("<Idf")    # id, part, score  (baseline row header)
 
 ARENA_FORMATS = {"images": "jpeg", "images_webp": "webp", "images_skew": "jpeg",
@@ -110,26 +110,52 @@ def adaptive_keep(scores: np.ndarray, q: float) -> np.ndarray:
 #                                statistics                                   #
 # --------------------------------------------------------------------------- #
 class ProcSampler:
-    """Peak RSS of the current process, sampled from a background thread."""
+    """Peak memory of this process tree, sampled from a background thread.
 
-    def __init__(self, interval: float = 0.002) -> None:
+    Uses the same definition as the engine adapters (sum of proportional set
+    sizes, see ``bench/engines/common.py``): it is the only cross-process number
+    that can be summed without counting a shared page once per process.
+    """
+
+    def __init__(self, interval: float = 0.02) -> None:
         import psutil
+
+        from bench.engines.common import cgroup_usage
 
         self.proc = psutil.Process()
         self.interval = interval
         self.peak = 0
+        self.tree_peak = 0
+        self.cgroup_peak = 0
+        self._cgroup_usage = cgroup_usage
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
 
     def _run(self) -> None:
+        from bench.engines.common import _pss_kb
+
         while not self._stop.is_set():
-            rss = self.proc.memory_info().rss
-            if rss > self.peak:
-                self.peak = rss
+            try:
+                pids = [self.proc.pid] + [c.pid for c in self.proc.children(recursive=True)]
+            except Exception:
+                pids = [self.proc.pid]
+            pss = sum(_pss_kb(pid) for pid in pids) * 1024
+            rss = 0
+            for pid in pids:
+                try:
+                    with open(f"/proc/{pid}/statm") as f:
+                        rss += int(f.read().split()[1]) * 4096
+                except OSError:
+                    pass
+            self.tree_peak = max(self.tree_peak, rss)
+            cg = self._cgroup_usage()
+            if cg is not None:
+                self.cgroup_peak = max(self.cgroup_peak, cg)
+            if pss > self.peak:
+                self.peak = pss
             self._stop.wait(self.interval)
 
     def __enter__(self) -> "ProcSampler":
-        self.peak = self.proc.memory_info().rss
         self._thread.start()
         return self
 
@@ -289,32 +315,41 @@ class Pipeline:
             files = [open(p, "wb", buffering=1 << 20) for p in part_paths]
             try:
                 for start in range(0, n_rows, BATCH_ROWS):
-                    ids = np.arange(start, min(start + BATCH_ROWS, n_rows), dtype=np.int64)
-                    ids %= self.src.n
-                    keys = self._keys(ids)
-                    scores = np.asarray([self.src.score(int(i)) for i in ids],
+                    # ``rid`` is the logical row id: it drives the shuffle key,
+                    # the predicate and the checksum, exactly as the materialised
+                    # ``images_x*`` tables do.  ``aid`` is the arena slot the
+                    # payload lives in; replay makes the two differ, and mixing
+                    # them up silently changes which rows a predicate keeps.
+                    rid = np.arange(start, min(start + BATCH_ROWS, n_rows),
+                                    dtype=np.int64)
+                    aid = rid % self.src.n
+                    keys = self._keys(rid)
+                    scores = np.asarray([self.src.score(int(i)) for i in aid],
                                         dtype=np.float32)
                     if spec.mode == "filter_first":
-                        keep = FilterSpec(spec.selectivity).mask(ids)
-                        src_ids, src_keys, src_scores = ids[keep], keys[keep], scores[keep]
+                        keep = FilterSpec(spec.selectivity).mask(rid)
+                        src_rid, src_aid, src_keys, src_scores = (
+                            rid[keep], aid[keep], keys[keep], scores[keep])
                     else:
-                        src_ids, src_keys, src_scores = ids, keys, scores
+                        src_rid, src_aid, src_keys, src_scores = rid, aid, keys, scores
                     order = np.argsort(src_keys, kind="stable")
                     for j in order:
-                        i = int(src_ids[j])
+                        i = int(src_aid[j])
+                        logical = int(src_rid[j])
                         pid = int(src_keys[j])
                         ref = self.src.ref(i)
                         if pointer_mode:
                             self.store.pin(ref)       # the pointer owns a reference
                             files[pid].write(FRAME_PREFIX.pack(PTR_FRAME.size) +
-                                             PTR_FRAME.pack(i, pid, ref.offset,
+                                             PTR_FRAME.pack(logical, pid, i, ref.offset,
                                                             ref.length, float(src_scores[j])))
                         else:
                             buf = self.store.fetch(ref)
-                            hdr = BASE_FRAME.pack(i, pid, float(src_scores[j]))
+                            hdr = BASE_FRAME.pack(logical, pid, float(src_scores[j]))
                             files[pid].write(FRAME_PREFIX.pack(len(hdr) + len(buf)) +
                                              hdr + buf)
-                    del ids, keys, scores, order, src_ids, src_keys, src_scores
+                    del rid, aid, keys, scores, order, src_rid, src_aid, \
+                        src_keys, src_scores
             finally:
                 for f in files:
                     f.close()
@@ -330,7 +365,7 @@ class Pipeline:
                 t0 = time.perf_counter()
                 blob = part_paths[pid].read_bytes()
                 self.timer.t["shuffle_read"] += time.perf_counter() - t0
-                ids, offs, lens, scores = self._decode(blob, pointer_mode)
+                ids, slots, offs, lens, scores = self._decode(blob, pointer_mode)
                 t0 = time.perf_counter()
                 keep = self._keep(ids, scores)
                 self.timer.t["filter"] += time.perf_counter() - t0
@@ -340,7 +375,7 @@ class Pipeline:
                 if pointer_mode:
                     # refcount: dropped rows release their payload immediately
                     t0 = time.perf_counter()
-                    for i in ids[~keep]:
+                    for i in slots[~keep]:
                         self.store.unpin(self.src.ref(int(i)))
                     self.timer.t["shuffle_read"] += time.perf_counter() - t0
                     kept_offs, kept_lens = offs[keep], lens[keep]
@@ -360,7 +395,7 @@ class Pipeline:
                             self.timer.t["udf"] += time.perf_counter() - t0
                         del bufs, refs
                     t0 = time.perf_counter()
-                    for i in ids[keep]:
+                    for i in slots[keep]:
                         self.store.unpin(self.src.ref(int(i)))
                     self.timer.t["shuffle_read"] += time.perf_counter() - t0
                 else:
@@ -379,7 +414,7 @@ class Pipeline:
                         del bufs
                     self.timer.t["materialize"] += time.perf_counter() - t0
                 checksum = (checksum + chk) % (2**63)
-                del blob, ids, offs, lens, scores, keep
+                del blob, ids, slots, offs, lens, scores, keep
                 gc.collect()
 
         res.wall_s = time.perf_counter() - t_start
@@ -392,7 +427,12 @@ class Pipeline:
 
     @staticmethod
     def _decode(blob: bytes, pointer: bool):
-        """Parse one partition file into (ids, offsets, lengths, scores)."""
+        """Parse one partition file.
+
+        Returns ``(ids, slots, offsets, lengths, scores)``; ``slots`` is the
+        arena index of each payload and is only meaningful in pointer mode (in
+        baseline mode the payload bytes are inline, so slots is ``-1``).
+        """
         n = 0
         off = 0
         starts = []
@@ -402,13 +442,15 @@ class Pipeline:
             off += FRAME_PREFIX.size + ln
             n += 1
         ids = np.empty(n, dtype=np.int64)
+        slots = np.full(n, -1, dtype=np.int64)
         offs = np.empty(n, dtype=np.int64)
         lens = np.empty(n, dtype=np.int64)
         scores = np.empty(n, dtype=np.float32)
         if pointer:
             for k, o in enumerate(starts):
-                rid, _pid, bo, bl, sc = PTR_FRAME.unpack_from(blob, o + FRAME_PREFIX.size)
-                ids[k], offs[k], lens[k], scores[k] = rid, bo, bl, sc
+                (rid, _pid, slot, bo, bl,
+                 sc) = PTR_FRAME.unpack_from(blob, o + FRAME_PREFIX.size)
+                ids[k], slots[k], offs[k], lens[k], scores[k] = rid, slot, bo, bl, sc
         else:
             for k, o in enumerate(starts):
                 rid, _pid, sc = BASE_FRAME.unpack_from(blob, o + FRAME_PREFIX.size)
@@ -417,7 +459,7 @@ class Pipeline:
                 offs[k] = o + FRAME_PREFIX.size + BASE_FRAME.size
                 lens[k] = ln - BASE_FRAME.size
                 scores[k] = sc
-        return ids, offs, lens, scores
+        return ids, slots, offs, lens, scores
 
 
 # --------------------------------------------------------------------------- #
@@ -437,6 +479,8 @@ def run_once(spec: RunSpec, data_root: Path, arena_dir: Path,
             res = Pipeline(arena, Path(workdir), spec, store).run()
     finally:
         res.peak_rss_bytes = int(sampler.peak)
+        res.extra["tree_rss_peak_bytes"] = int(sampler.tree_peak)
+        res.extra["cgroup_peak_bytes"] = int(sampler.cgroup_peak)
         res.extra["blob_bytes_read"] = store.bytes_read
         res.extra["blobs_fetched"] = store.blobs_fetched
         res.extra["refs_outstanding"] = store.outstanding()

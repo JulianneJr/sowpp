@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import random
 import shutil
 import subprocess
@@ -39,7 +40,7 @@ SHUFFLE = Path("/tmp/sowpp-shuffle")
 
 AURA_MODES = ["baseline", "filter_first", "pointer_first_eager", "pointer_first"]
 SELECTIVITIES = [0.1, 0.3, 0.5, 0.7, 1.0]
-REPS_IMAGES = 16
+REPS_IMAGES = 2      # 400 rows / 66 MB, same volume as images_x2
 
 
 def aura_cfg(arena: str, mode: str, sel: float, predicate: str = "global", **kw) -> dict:
@@ -79,18 +80,20 @@ def ext_cfg(engine: str, arena: str, sel: float, predicate: str, **kw) -> dict:
 #                                 matrices                                    #
 # --------------------------------------------------------------------------- #
 def m_large() -> dict[str, list[dict]]:
-    """E1b: the scale where exchange cost dominates engine scheduling.
+    """E1b: the same workload as E1 at 16x the volume, for every engine.
 
-    images_x32 = the 200-image COCO subset replayed 32x (6,400 rows, 1.06 GB of
-    payload).  Row replay keeps every payload byte identical to a real file and
-    preserves the size distribution; ids are re-assigned so the predicate and
-    the shuffle key stay independent of the replay factor.
+    ``images_x32`` is the 200-image COCO subset replayed 32 times: 6,400 rows and
+    1.06 GB of payload.  Aura replays *in process* from the 200-row arena
+    (``repetitions=32``) so that no engine is advantaged by on-disk layout; the
+    external engines read the materialised ``images_x32`` table.  Engines that
+    cannot finish a configuration on the 3.85 GB node are recorded as failures
+    after a bounded per-configuration timeout -- that is a result about the
+    execution model, not missing data.
     """
     out = {"aura": [], "daft": [], "ray": [], "dask": []}
     for sel, pred in [(s, p) for p in ("global", "adaptive") for s in SELECTIVITIES]:
-        for mode in ("baseline", "pointer_first"):
-            out["aura"].append(aura_cfg("images_x32", mode, sel, pred,
-                                        repetitions=1))
+        for mode in ("baseline", "filter_first", "pointer_first"):
+            out["aura"].append(aura_cfg("images", mode, sel, pred, repetitions=32))
         for push in (True, False):
             out["daft"].append(ext_cfg("daft", "images_x32", sel, pred,
                                        pred_pushdown=push))
@@ -104,54 +107,61 @@ def m_large() -> dict[str, list[dict]]:
 
 
 def m_memory() -> dict[str, list[dict]]:
-    """E6: memory-pressure ladder -- fixed 0.5 selectivity, growing payload.
+    """E6: memory-pressure ladder -- fixed 50% selectivity, growing payload.
 
-    Auras are replayed in-process (repetitions) to keep the *file* small while
-    the engine still handles the full payload volume; external engines read the
-    materialised tables of the same volume.  Outcomes include failures: on a
-    3.8 GB node, a configuration that OOMs is a *result* about the execution
-    model, recorded with status="error" and its traceback.
+    Every engine processes the *same* rung: Aura replays the 200-row arena in
+    process (2x, 4x, 8x, 16x, 32x) and the external engines read the
+    materialised ``images_x*`` tables of identical volume.  Rungs are ordered by
+    volume, not by arena name, so Aura's replay rows and the external rows are
+    aggregated into the same point by ``bench/analyze.py``.
     """
     out = {"aura": [], "daft": [], "ray": [], "dask": []}
-    ladder = [("images", 4), ("images", 16), ("images_x8", 1), ("images_x16", 1),
-              ("images_x32", 1)]
-    for arena, reps in ladder:
-        for mode in ("baseline", "pointer_first"):
+    ladder = [("images", 2, "images_x2"), ("images", 4, "images_x4"),
+              ("images", 8, "images_x8"), ("images", 16, "images_x16"),
+              ("images", 32, "images_x32")]
+    for arena, reps, ext in ladder:
+        for mode in ("baseline", "filter_first", "pointer_first"):
             out["aura"].append(aura_cfg(arena, mode, 0.5, repetitions=reps))
-        out["daft"].append(ext_cfg("daft", arena, 0.5, "global", pred_pushdown=False))
-        out["ray"].append(ext_cfg("ray", arena, 0.5, "global"))
-        out["dask"].append(ext_cfg("dask", arena, 0.5, "global"))
+        out["daft"].append(ext_cfg("daft", ext, 0.5, "global", pred_pushdown=False))
+        out["ray"].append(ext_cfg("ray", ext, 0.5, "global"))
+        out["dask"].append(ext_cfg("dask", ext, 0.5, "global"))
     return out
 
 
 def m_main() -> dict[str, list[dict]]:
-    """E1: every engine, images, pushable and non-pushable predicates."""
+    """E1: every engine on an identical 400-row / 66 MB workload.
+
+    Aura replays the 200-row arena twice in process (``repetitions=2``); the
+    external engines read the materialised ``images_x2`` table, which is the
+    same 400 rows / 66 MB.  Comparing different volumes would silently give the
+    prototype a 2x handicap and the external engines a 2x advantage.
+    """
     out = {"aura": [], "daft": [], "ray": [], "dask": []}
     for sel, pred in [(s, p) for p in ("global", "adaptive") for s in SELECTIVITIES]:
         for mode in AURA_MODES:
             out["aura"].append(aura_cfg("images", mode, sel, pred))
         for push in (True, False):
-            out["daft"].append(ext_cfg("daft", "images", sel, pred,
+            out["daft"].append(ext_cfg("daft", "images_x2", sel, pred,
                                        pred_pushdown=push))
         if pred == "global":
             for mode in ("post_filter", "pre_filter"):
-                out["ray"].append(ext_cfg("ray", "images", sel, pred, ray_mode=mode))
+                out["ray"].append(ext_cfg("ray", "images_x2", sel, pred, ray_mode=mode))
         else:
-            out["ray"].append(ext_cfg("ray", "images", sel, pred))
-        out["dask"].append(ext_cfg("dask", "images", sel, pred))
+            out["ray"].append(ext_cfg("ray", "images_x2", sel, pred))
+        out["dask"].append(ext_cfg("dask", "images_x2", sel, pred))
     return out
 
 
 def m_modalities() -> dict[str, list[dict]]:
     """E2: container / modality matrix."""
     matrix = [
-        ("images", "image", REPS_IMAGES),
-        ("images_webp", "image", REPS_IMAGES),
-        ("images_r64", "image", REPS_IMAGES),
-        ("images_r256", "image", REPS_IMAGES),
+        ("images", "image", 32),
+        ("images_webp", "image", 32),
+        ("images_r64", "image", 32),
+        ("images_r256", "image", 32),
         ("audio", "audio", 1),
         ("audio_flac", "audio", 1),
-        ("video", "video", REPS_IMAGES),
+        ("video", "video", 128),
     ]
     out = {"aura": [], "daft": [], "ray": []}
     for arena, udf, reps in matrix:
@@ -223,17 +233,20 @@ EXPERIMENTS = {
     "large": m_large,
     "memory": m_memory,
     "modalities": m_modalities,
-    "scale": m_scale,
     "ablations": m_ablations,
     "partitions": m_partitions,
     "blobsize": m_blobsize,
     "coldstart": m_coldstart,
 }
 
-ENGINE_TIMEOUT = {"aura": 1800, "daft": 3600, "ray": 3600, "dask": 3600}
+ENGINE_TIMEOUT = {"aura": 2400, "daft": 3600, "ray": 3600, "dask": 1800}
+# hard per-configuration cap: an OOM-looping engine must become a recorded
+# failure, not an unbounded session
+CFG_TIMEOUT = {"aura": 180, "daft": 240, "ray": 120, "dask": 150}
 
 
-def _load_done(out: Path) -> set[str]:
+def _load_done(out: Path, session: int | None = None) -> set[str]:
+    """Configurations already completed (optionally only in ``session``)."""
     done = set()
     if out.exists():
         for line in out.open():
@@ -241,23 +254,43 @@ def _load_done(out: Path) -> set[str]:
                 d = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if d.get("status") == "ok":
-                done.add(_cfg_key(d))
+            if d.get("status") != "ok":
+                continue
+            if session is not None and d.get("session_index") != session:
+                continue
+            done.add(_cfg_key(d))
     return done
 
 
 def _cfg_key(d: dict) -> str:
-    return "|".join(str(d.get(k)) for k in
-                    ("arena", "mode", "predicate", "selectivity", "repartition",
-                     "partitions", "pred_pushdown", "ray_mode"))
+    """Canonical identity of a configuration.
+
+    A config dict carries ``parquet`` while a result record carries ``arena``
+    (the parquet stem); both must hash to the same key, otherwise the crash
+    retry in :func:`run_warm_session` re-runs configurations that already
+    succeeded and the JSONL accumulates duplicates.
+    """
+    arena = d.get("arena")
+    if not arena and d.get("parquet"):
+        Path_ = Path(d["parquet"]).stem
+        arena = Path_
+    # deliberately *engine-free*: the key is used both on config dicts (which
+    # carry no engine) and on result rows (which do), and it must agree
+    return "|".join(str(x) for x in
+                    (arena, d.get("mode"), d.get("predicate"),
+                     d.get("selectivity"), d.get("partitions"),
+                     d.get("pred_pushdown"), d.get("ray_mode")))
 
 
-def run_warm_session(engine: str, cfgs: list[dict], out: Path, seed: int) -> int:
-    """Run a warm session, retrying configuration-by-configuration on a crash.
+def run_warm_session(engine: str, cfgs: list[dict], out: Path, seed: int,
+                     session: int = 0) -> int:
+    """Run one warm session, retrying configuration-by-configuration on a crash.
 
-    A single configuration can take a whole session down (e.g. a worker OOM
-    inside Ray).  Rather than losing the matrix, we restart the session from
-    the remaining configurations after recording the crash as a failed run.
+    Resume bookkeeping is scoped to **this session**: a configuration already
+    completed in an earlier session must be run again, because sessions are
+    independent repetitions.  Only rows carrying this session's index count as
+    "done", and phantom crash rows are written with the same index so that a
+    successful retry supersedes them.
     """
     order = list(range(len(cfgs)))
     random.Random(seed).shuffle(order)
@@ -266,25 +299,46 @@ def run_warm_session(engine: str, cfgs: list[dict], out: Path, seed: int) -> int
     while remaining and attempt <= 6:
         attempt += 1
         cmd = [sys.executable, "-u", "-m", "bench.runner_session", "--engine", engine,
-               "--configs", json.dumps(remaining), "--out", str(out)]
+               "--configs", json.dumps(remaining), "--out", str(out),
+               "--session", str(session)]
+        env = {**os.environ, "SOWPP_CFG_TIMEOUT": str(CFG_TIMEOUT.get(engine, 300))}
         try:
-            proc = subprocess.run(cmd, cwd=ROOT, timeout=ENGINE_TIMEOUT[engine])
-            done = _load_done(out)
-            remaining = [c for c in remaining
-                         if _cfg_key({**c, "repartition": c.get("repartition")}) not in done
-                         and _cfg_key(c) not in done]
-            if not remaining:
-                return 0
+            subprocess.run(cmd, cwd=ROOT, timeout=ENGINE_TIMEOUT[engine], env=env)
         except subprocess.TimeoutExpired:
             pass
-        # the session crashed: mark its first configuration as failed and retry
+        done = _load_done(out, session=session)
+        remaining = [c for c in remaining if _cfg_key(c) not in done]
+        if not remaining:
+            return 0
+        # the session crashed without finishing every configuration: record the
+        # next one as a failure and continue with the rest
         crash_cfg = remaining[0]
         with out.open("a") as f:
             f.write(json.dumps({"engine": engine, "status": "error",
                                 "error": "session crashed (see sweep log)",
-                                **crash_cfg}) + "\n")
+                                "session_index": session, **crash_cfg}) + "\n")
         remaining = remaining[1:]
     return 0
+
+
+def _reset_engines(out: Path, engines: list[str]) -> None:
+    """Remove the rows of ``engines`` from ``out``, keeping every other row.
+
+    The reset used to truncate the whole file, which silently deleted other
+    engines' measurements when the matrices were collected engine by engine.
+    """
+    keep = []
+    for line in out.open():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            d = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if d.get("engine") not in engines:
+            keep.append(line)
+    out.write_text("\n".join(keep) + ("\n" if keep else ""))
 
 
 def run_cold(engine: str, cfg: dict, out: Path) -> int:
@@ -302,7 +356,9 @@ def main() -> int:
     ap.add_argument("--engines", default="aura,daft,ray,dask")
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--reset", action="store_true",
-                    help="truncate the experiment's JSONL before running")
+                    help="drop rows of the engines being run from the "
+                         "experiment's JSONL before running (other engines are "
+                         "preserved)")
     args = ap.parse_args()
 
     if args.list:
@@ -318,7 +374,7 @@ def main() -> int:
         matrix = EXPERIMENTS[name]()
         out = RAW / f"{name}.jsonl"
         if args.reset and out.exists():
-            out.unlink()
+            _reset_engines(out, engines)
         total = sum(len(v) for k, v in matrix.items() if k in engines)
         print(f"[sweep] {name}: {total} configs x {args.sessions} sessions", flush=True)
         for session in range(args.sessions):
@@ -331,7 +387,9 @@ def main() -> int:
                     for cfg in cfgs:
                         run_cold(engine, cfg, out)
                 else:
-                    run_warm_session(engine, cfgs, out, seed=session * 977 + sum(map(ord, engine)))
+                    run_warm_session(engine, cfgs, out,
+                                     seed=session * 977 + sum(map(ord, engine)),
+                                     session=session)
                 print(f"[sweep]   session {session + 1}/{args.sessions} "
                       f"{engine}: {len(cfgs)} runs in {time.time() - t0:.0f}s",
                       flush=True)

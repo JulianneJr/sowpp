@@ -1,0 +1,96 @@
+{
+ "provenance": "bench/data/build_parquet.py, 2026-12-09; payload_bytes rounded",
+ "stats": [
+  {
+   "table": "images",
+   "rows": 200,
+   "payload_bytes": 33130000,
+   "payload_p50": 155796,
+   "payload_max": 406018
+  },
+  {
+   "table": "images_webp",
+   "rows": 200,
+   "payload_bytes": 12410000,
+   "payload_p50": 56792,
+   "payload_max": 167926
+  },
+  {
+   "table": "images_r64",
+   "rows": 200,
+   "payload_bytes": 400000,
+   "payload_p50": 1895,
+   "payload_max": 3540
+  },
+  {
+   "table": "images_r256",
+   "rows": 200,
+   "payload_bytes": 3260000,
+   "payload_p50": 14823,
+   "payload_max": 42188
+  },
+  {
+   "table": "images_skew",
+   "rows": 270,
+   "payload_bytes": 59960000,
+   "payload_p50": 183267,
+   "payload_max": 806319
+  },
+  {
+   "table": "audio",
+   "rows": 2000,
+   "payload_bytes": 882090000,
+   "payload_p50": 441044,
+   "payload_max": 441044
+  },
+  {
+   "table": "audio_flac",
+   "rows": 2000,
+   "payload_bytes": 406620000,
+   "payload_p50": 200426,
+   "payload_max": 412778
+  },
+  {
+   "table": "video",
+   "rows": 9,
+   "payload_bytes": 280000,
+   "payload_p50": 32000,
+   "payload_max": 59083
+  },
+  {
+   "table": "images_x2",
+   "rows": 400,
+   "payload_bytes": 66260000,
+   "payload_p50": null,
+   "payload_max": null
+  },
+  {
+   "table": "images_x4",
+   "rows": 800,
+   "payload_bytes": 132520000,
+   "payload_p50": null,
+   "payload_max": null
+  },
+  {
+   "table": "images_x8",
+   "rows": 1600,
+   "payload_bytes": 265040000,
+   "payload_p50": null,
+   "payload_max": null
+  },
+  {
+   "table": "images_x16",
+   "rows": 3200,
+   "payload_bytes": 530080000,
+   "payload_p50": null,
+   "payload_max": null
+  },
+  {
+   "table": "images_x32",
+   "rows": 6400,
+   "payload_bytes": 1060160000,
+   "payload_p50": null,
+   "payload_max": null
+  }
+ ]
+}

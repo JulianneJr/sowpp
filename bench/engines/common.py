@@ -62,26 +62,112 @@ class _ThreadSampler:
         self._thread.join()
 
 
+def cgroup_memory_files() -> tuple[Path, Path, Path] | None:
+    """Locate the cgroup v2 memory.current / memory.max / memory.peak files."""
+    import os
+
+    root = Path("/sys/fs/cgroup")
+    if not (root / "memory.current").exists() and not (root / "user").exists():
+        return None
+    # prefer the container's own cgroup: the one whose memory.max is not "max"
+    cands = [root, root / "user"]
+    try:
+        for line in Path("/proc/self/cgroup").read_text().splitlines():
+            m = line.split("::", 1)
+            if len(m) == 2 and m[1].strip("/"):
+                cands.insert(0, root / m[1].strip("/"))
+    except OSError:
+        pass
+    for c in cands:
+        if (c / "memory.current").exists():
+            return (c / "memory.current", c / "memory.max", c / "memory.peak")
+    return None
+
+
+def cgroup_usage(anon_only: bool = True) -> int | None:
+    """Memory the container is charged for.
+
+    With ``anon_only`` the file-backed pages are subtracted: a passive shuffle
+    write fills the page cache, and counting that as "memory pressure" would
+    charge an engine for the operating system's readahead.  What remains is
+    anonymous memory plus kernel structures -- what a memory-capacity claim
+    should be about, and what the cgroup OOM killer ultimately rations.
+    """
+    f = cgroup_memory_files()
+    if not f:
+        return None
+    try:
+        total = int(f[0].read_text().strip())
+    except (OSError, ValueError):
+        return None
+    if not anon_only:
+        return total
+    try:
+        for line in (f[0].parent / "memory.stat").read_text().splitlines():
+            k, v = line.split()
+            if k in ("inactive_file", "active_file"):
+                total -= int(v)
+    except (OSError, ValueError):
+        pass
+    return max(total, 0)
+
+
+def _pss_kb(pid: int) -> int:
+    """Proportional set size of one process (shared pages divided by sharers).
+
+    ``/proc/<pid>/smaps_rollup`` is the only cheap way to get a number that can
+    be *summed* across a process tree: plain RSS counts a shared page once per
+    process and therefore over-reports a worker tree (we measured 4-5 GB on a
+    3.85 GB node), while the cgroup charge under-reports nothing but is polluted
+    by any process the container still holds.
+    """
+    try:
+        with open(f"/proc/{pid}/smaps_rollup", "rb") as f:
+            for line in f:
+                if line.startswith(b"Pss:"):
+                    return int(line.split()[1])
+    except OSError:
+        pass
+    return 0
+
+
 class RssSampler(_ThreadSampler):
-    def __init__(self, interval: float = 0.005) -> None:
+    """Peak memory of the process tree, as the sum of proportional set sizes.
+
+    Secondary metrics kept for the paper's methodology section:
+      * ``tree_peak``  -- naive RSS sum (over-counts shared pages; upper bound)
+      * ``cgroup_peak`` -- whole-container charge (polluted by unrelated
+        processes the container still holds; lower bound for a single engine)
+    """
+
+    def __init__(self, interval: float = 0.02) -> None:
         import psutil
 
         self.psutil = psutil
         self.proc = psutil.Process()
+        self.tree_peak = 0
+        self.cgroup_peak = 0
         super().__init__(interval)
 
     def _sample(self) -> int:
-        total = 0
+        pss_total, rss_total = 0, 0
         try:
             procs = [self.proc] + self.proc.children(recursive=True)
         except Exception:
             procs = [self.proc]
         for p in procs:
             try:
-                total += p.memory_info().rss
+                pss_total += _pss_kb(p.pid)
+                rss_total += p.memory_info().rss
             except Exception:
                 pass
-        return total
+        if pss_total == 0:                     # smaps unavailable: fall back
+            pss_total = rss_total
+        self.tree_peak = max(self.tree_peak, rss_total)
+        cg = cgroup_usage()
+        if cg is not None:
+            self.cgroup_peak = max(self.cgroup_peak, cg)
+        return pss_total * 1024
 
 
 def dir_bytes(path: str | os.PathLike[str]) -> int:

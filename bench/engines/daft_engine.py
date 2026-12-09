@@ -60,7 +60,9 @@ def _build(parquet: str, partitions: int, selectivity: float, udf: str,
     elif udf == "audio":
         import daft as _d
 
-        @_d.udf(return_dtype=_d.DataType.float64())
+        # ``@daft.func`` (row-wise, Daft >= 0.7) is the working form; the legacy
+        # ``@daft.udf`` decorator fails on plain binary columns in 0.7.26.
+        @_d.func(return_dtype=_d.DataType.float64())
         def rms(payload: bytes) -> float:
             from bench.aura.udf import audio_feature
 
@@ -70,7 +72,7 @@ def _build(parquet: str, partitions: int, selectivity: float, udf: str,
     elif udf == "video":
         import daft as _d
 
-        @_d.udf(return_dtype=_d.DataType.float64())
+        @_d.func(return_dtype=_d.DataType.float64())
         def vbright(payload: bytes) -> float:
             from bench.aura.udf import video_feature
 
@@ -110,6 +112,7 @@ def run_warm(config: dict) -> dict:
         "rows_out": rows,
         "wall_s": wall,
         "peak_rss_bytes": sampler.peak,
+        "tree_rss_peak_bytes": sampler.tree_peak,
         "object_store_peak_bytes": os_sampler.peak,
         "spill_peak_bytes": dir_sampler.peak,
         "shuffle_dir_bytes": dir_bytes(shuffle_dir),

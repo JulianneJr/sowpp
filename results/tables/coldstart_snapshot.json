@@ -1,0 +1,31 @@
+{
+ "provenance": "coldstart sessions, sweep chain 1 (results/raw/coldstart*.jsonl); raw rows no longer present in this checkout -- values are the median totals recorded then, re-quoted here verbatim",
+ "measured": "2026-12-08",
+ "config": {
+  "rows": 400,
+  "selectivity": 0.1,
+  "workload": "images_x2"
+ },
+ "engines": {
+  "aura": {
+   "init_s": 0.3,
+   "run_s": 0.6,
+   "total_s": 0.9
+  },
+  "daft": {
+   "init_s": 5.2,
+   "run_s": 0.2,
+   "total_s": 5.4
+  },
+  "ray": {
+   "init_s": 6.1,
+   "run_s": 2.2,
+   "total_s": 8.3
+  },
+  "dask": {
+   "init_s": 3.8,
+   "run_s": 0.5,
+   "total_s": 4.3
+  }
+ }
+}

@@ -55,12 +55,17 @@
   body
 }
 
+// Figures and tables are *not* floated: in a two-column layout a float that does
+// not fit leaves a half-empty column behind it, and the result still reads fine
+// inline.  `placement: none` keeps the source order the reader sees.
 #let fig(body, caption: none) = figure(
   body, caption: caption, supplement: [Fig.], gap: 6pt, numbering: "1",
+  placement: none,
 )
 
 #let tbl(body, caption: none) = figure(
   body, caption: caption, supplement: [Table], gap: 6pt, numbering: "1",
+  placement: none,
 )
 
 #let hdr(..cells) = cells.pos().map(c => text(weight: "bold", size: 8pt)[#c])

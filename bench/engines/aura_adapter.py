@@ -52,6 +52,7 @@ def run_warm(config: dict) -> dict:
         "pins": res.extra.get("pins", 0),
         "refs_outstanding": res.extra.get("refs_outstanding", 0),
         "peak_rss_bytes": res.peak_rss_bytes,
+        "tree_rss_peak_bytes": res.extra.get("tree_rss_peak_bytes", 0),
         "checksum": res.checksum,
         "stages_s": res.stages_s,
         "engine_version": "aura-op-0.1",

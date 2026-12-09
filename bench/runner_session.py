@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import sys
 import time
 import traceback
@@ -45,20 +46,38 @@ def main() -> int:
                     choices=["aura", "daft", "ray", "dask"])
     ap.add_argument("--configs", required=True, help="JSON list of configs")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--session", type=int, default=0,
+                    help="session index stamped on every row (resume scope)")
     args = ap.parse_args()
     cfgs = json.loads(args.configs)
     runner = _prepare(args.engine)
+    limit = float(os.environ.get("SOWPP_CFG_TIMEOUT", "600"))
+
+    class _Timeout(Exception):
+        pass
+
+    def _alarm(signum, frame):
+        raise _Timeout(f"configuration exceeded {limit:.0f}s")
+
+    class _Duplicate(Exception):
+        pass
 
     for k, cfg in enumerate(cfgs, 1):
         t0 = time.time()
+        old = signal.signal(signal.SIGALRM, _alarm)
+        signal.setitimer(signal.ITIMER_REAL, limit)
         try:
             res = runner(cfg)
             res["status"] = "ok"
         except Exception as exc:
             res = {"status": "error", "error": f"{type(exc).__name__}: {exc}",
                    "traceback": traceback.format_exc()[-3000:], **cfg}
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, old)
         res["engine"] = args.engine
-        res["session_index"] = k
+        res["session_index"] = args.session
+        res["session_run_index"] = k
         res["session_elapsed_s"] = time.time() - t0
         with open(args.out, "a") as f:
             f.write(json.dumps(res) + "\n")

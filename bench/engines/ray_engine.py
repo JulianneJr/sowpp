@@ -140,6 +140,7 @@ def run_warm(config: dict) -> dict:
         "rows_out": rows,
         "wall_s": wall,
         "peak_rss_bytes": sampler.peak,
+        "tree_rss_peak_bytes": sampler.tree_peak,
         "object_store_peak_bytes": os_sampler.peak,
         "spill_peak_bytes": dir_sampler.peak,
         "shuffled_bytes": exchange_bytes,

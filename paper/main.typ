@@ -21,5 +21,7 @@
 )
 
 // the document body is the content following the show rule
+#import "tables/table_main.typ"
+#import "tables/table_main.typ": table-rows
 #include "sections/10-body.typ"
 #bibliography("lib/refs.bib", style: "ieee")

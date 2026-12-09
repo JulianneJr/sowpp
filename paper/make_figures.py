@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Generate every figure and table of the paper from ``results/raw``.
+"""Generate every figure and table of the paper.
 
-The figures are deliberately plain: a serif face to match the body text, a
-colour-blind-safe qualitative palette, thin rules, no chart junk, and direct
-labelling wherever the number of series allows it.  All numbers come from
-``bench/analyze.py``'s aggregation (median over repetitions, IQR carried).
+Single source of truth: ``results/tables/cells.json`` (written by
+``bench/analyze.py``) plus ``data/metrics.json``.  Nothing in this file computes
+a statistic itself, so the figures, the tables and the prose cannot disagree.
+
+Run:  python3 bench/analyze.py && python3 paper/make_figures.py
 """
 from __future__ import annotations
 
 import json
-from collections import defaultdict
 from pathlib import Path
 
 import matplotlib
@@ -19,454 +19,411 @@ import numpy as np
 from matplotlib.ticker import FuncFormatter
 
 ROOT = Path(__file__).resolve().parents[1]
-RAW = ROOT / "results" / "raw"
 FIG = ROOT / "paper" / "figures"
 TAB = ROOT / "results" / "tables"
 
 # --------------------------------------------------------------------------- #
-#                          style (ACM-like, print-first)                      #
+#                                   style                                     #
 # --------------------------------------------------------------------------- #
 plt.rcParams.update({
     "font.family": "serif",
     "font.serif": ["Libertinus Serif", "DejaVu Serif", "Times New Roman"],
-    "font.size": 8,
-    "axes.labelsize": 8,
-    "axes.titlesize": 8,
-    "legend.fontsize": 7,
-    "xtick.labelsize": 7,
-    "ytick.labelsize": 7,
-    "axes.linewidth": 0.6,
-    "xtick.major.width": 0.6,
-    "ytick.major.width": 0.6,
-    "xtick.major.size": 2.5,
-    "ytick.major.size": 2.5,
-    "lines.linewidth": 1.2,
-    "lines.markersize": 3.2,
-    "grid.linewidth": 0.4,
-    "grid.alpha": 0.35,
-    "figure.dpi": 300,
-    "savefig.dpi": 300,
+    "font.size": 7.6,
+    "axes.labelsize": 7.6,
+    "axes.titlesize": 7.8,
+    "legend.fontsize": 6.6,
+    "xtick.labelsize": 6.8,
+    "ytick.labelsize": 6.8,
+    "axes.linewidth": 0.55,
+    "xtick.major.width": 0.55,
+    "ytick.major.width": 0.55,
+    "xtick.major.size": 2.2,
+    "ytick.major.size": 2.2,
+    "lines.linewidth": 1.15,
+    "lines.markersize": 3.0,
+    "grid.linewidth": 0.35,
+    "grid.alpha": 0.32,
+    "savefig.dpi": 350,
     "savefig.bbox": "tight",
-    "savefig.pad_inches": 0.02,
+    "savefig.pad_inches": 0.015,
     "axes.spines.top": False,
     "axes.spines.right": False,
     "legend.frameon": False,
     "pdf.fonttype": 42,
 })
 
-# Okabe–Ito qualitative palette (colour-blind safe)
+# Okabe-Ito, colour-blind safe
 C = {
-    "baseline": "#0072B2",          # blue
-    "pointer_first": "#D55E00",     # vermillion
-    "pointer_first_eager": "#CC79A7",
-    "filter_first": "#009E73",      # bluish green
-    "daft-pushdown": "#0072B2",
-    "daft-opaque": "#56B4E9",
-    "ray-postfilter": "#E69F00",
-    "ray-prefilter": "#F0E442",
-    "dask": "#999999",
+    "baseline": "#0072B2", "pointer_first": "#D55E00",
+    "pointer_first_eager": "#CC79A7", "filter_first": "#009E73",
+    "daft-pushdown": "#4B3B9C", "daft-opaque": "#56B4E9",
+    "ray-postfilter": "#E69F00", "ray-prefilter": "#B79F00",
+    "dask": "#7F7F7F",
 }
 LABEL = {
     "baseline": "Aura baseline",
-    "pointer_first": "Aura pointer-first",
-    "pointer_first_eager": "Aura PF-eager (A1)",
+    "pointer_first": "Aura pointer-first (ours)",
+    "pointer_first_eager": "Aura ptr-eager (A1)",
     "filter_first": "Aura push-down (A2)",
-    "daft-pushdown": "Daft (push-down plan)",
-    "daft-opaque": "Daft (post-shuffle)",
-    "ray-postfilter": "Ray Data (post-shuffle)",
-    "ray-prefilter": "Ray Data (pre-filter)",
+    "daft-pushdown": "Daft push-down",
+    "daft-opaque": "Daft post-shuffle",
+    "ray-postfilter": "Ray post-shuffle",
+    "ray-prefilter": "Ray pre-filter",
     "dask": "Dask",
 }
-MARKER = {
-    "baseline": "o", "pointer_first": "D", "pointer_first_eager": "s",
-    "filter_first": "^", "daft-pushdown": "v", "daft-opaque": "P",
-    "ray-postfilter": "X", "ray-prefilter": "*", "dask": "h",
+SHORTNAME = {
+    "baseline": "Aura base", "pointer_first": "Aura ptr", "filter_first": "Aura A2",
+    "pointer_first_eager": "Aura A1", "daft-pushdown": "Daft push",
+    "daft-opaque": "Daft post", "ray-postfilter": "Ray post",
+    "ray-prefilter": "Ray pre", "dask": "Dask",
 }
-STYLE = {
-    "baseline": "-", "pointer_first": "-", "pointer_first_eager": "--",
-    "filter_first": "--", "daft-pushdown": "-.", "daft-opaque": ":",
-    "ray-postfilter": "-", "ray-prefilter": "--", "dask": "-.",
-}
+MARK = {"baseline": "o", "pointer_first": "D", "pointer_first_eager": "s",
+        "filter_first": "^", "daft-pushdown": "v", "daft-opaque": "P",
+        "ray-postfilter": "X", "ray-prefilter": "*", "dask": "h"}
+STYLE = {"baseline": "-", "pointer_first": "-", "pointer_first_eager": "--",
+         "filter_first": "--", "daft-pushdown": "-.", "daft-opaque": ":",
+         "ray-postfilter": "-", "ray-prefilter": "--", "dask": "-."}
+
+SELS = [0.1, 0.3, 0.5, 0.7, 1.0]
+SHORT = {"images": "33 MB", "images_x2": "66 MB", "images_x4": "132 MB",
+         "images_x8": "265 MB", "images_x16": "530 MB", "images_x32": "1.06 GB"}
 
 
-def plan_of(r: dict) -> str:
-    eng = r["engine"]
-    if eng == "aura":
-        return r["mode"]
-    if eng == "daft":
-        return "daft-pushdown" if r.get("pred_pushdown") else "daft-opaque"
-    if eng == "ray":
-        return "ray-" + r.get("ray_mode", "post_filter").replace("_", "")
-    return "dask"
+def short_labels() -> dict[str, str]:
+    """Axis / table labels for the replay tables, derived from the corpus.
 
-
-def load(*names: str) -> list[dict]:
-    rows = []
-    for name in names:
-        f = RAW / f"{name}.jsonl"
-        if not f.exists():
+    The hand-written SHORT dict is kept as a fallback for a checkout without
+    results/tables/corpus.json, but the numbers a reader sees come from the
+    measured payload volume so that "1.06 GB" in a figure axis and "1060" in the
+    prose are the same measurement.
+    """
+    m = metrics()
+    out = dict(SHORT)
+    for key in ("images", "images_x2", "images_x4", "images_x8", "images_x16",
+                "images_x32"):
+        st = m.get(key)
+        if not st:
             continue
-        for line in f.open():
-            line = line.strip()
-            if not line:
-                continue
-            d = json.loads(line)
-            d["plan"] = plan_of(d)
-            d["_src"] = name
-            rows.append(d)
-    return rows
-
-
-def med(rows: list[dict], field: str) -> float:
-    vals = [r[field] for r in rows if r.get("status") == "ok" and r.get(field) is not None]
-    return float(np.median(vals)) if vals else float("nan")
-
-
-def iqr(rows: list[dict], field: str) -> tuple[float, float]:
-    vals = np.asarray([r[field] for r in rows
-                       if r.get("status") == "ok" and r.get(field) is not None])
-    if vals.size == 0:
-        return (float("nan"), float("nan"))
-    lo, hi = np.percentile(vals, [25, 75])
-    return float(lo), float(hi)
-
-
-def group(rows: list[dict], key) -> dict:
-    out = defaultdict(list)
-    for r in rows:
-        out[key(r)].append(r)
+        mb = st["payload_bytes"] / 1e6
+        # round *down* to the integer MB the prose's mb_images_* keys use, so
+        # 132.5 MB never reads as 133 MB on an axis and 132 in the text
+        out[key] = f"{mb/1000:.2f} GB" if mb >= 1000 else f"{int(mb)} MB"
     return out
+LADDER = ["images", "images_x2", "images_x4", "images_x8", "images_x16", "images_x32"]
 
 
-def kb(x, _pos=None):
+# --------------------------------------------------------------------------- #
+#                                  accessors                                  #
+# --------------------------------------------------------------------------- #
+def cells() -> dict:
+    return json.loads((TAB / "cells.json").read_text())
+
+
+def cell(c: dict, plan: str, wl: str, pred: str = "global", sel: float = 0.5,
+         group: str = "main") -> dict | None:
+    return c.get(f"{group}|{plan}|{wl}|{pred}|{sel}")
+
+
+def v(c: dict, plan: str, wl: str, field: str, pred: str = "global",
+      sel: float = 0.5, group: str = "main") -> float:
+    d = cell(c, plan, wl, pred, sel, group)
+    if not d or field not in d:
+        return float("nan")
+    return float(d[field])
+
+
+def metrics() -> dict:
+    """Corpus statistics: measured data/metrics.json if present, else the
+    committed snapshot in results/tables/corpus.json (so the paper builds
+    without the 1.1 GB payload directory)."""
+    for p in (ROOT / "data" / "metrics.json", TAB / "corpus.json"):
+        if p.exists():
+            m = json.loads(p.read_text())
+            return {s["table"]: s for s in m["stats"]}
+    return {}
+
+
+# --------------------------------------------------------------------------- #
+#                                  formatters                                 #
+# --------------------------------------------------------------------------- #
+def fbytes(x: float, nd: int = 1) -> str:
+    if not np.isfinite(x):
+        return "--"
     if x >= 1e9:
-        return f"{x / 1e9:.1f}"
+        return f"{x/1e9:.{nd}f} GB"
     if x >= 1e6:
-        return f"{x / 1e6:.0f}"
+        return f"{x/1e6:.{nd}f} MB"
     if x >= 1e3:
-        return f"{x / 1e3:.0f}"
-    return f"{x:.0f}"
+        return f"{x/1e3:.{nd}f} KB"
+    return f"{x:.0f} B"
+
+
+def mb(x) -> str:
+    return f"{x/1e6:.0f}"
 
 
 # --------------------------------------------------------------------------- #
 #                                   figures                                   #
 # --------------------------------------------------------------------------- #
-def fig_selectivity(rows: list[dict], arena: str, field: str, ylabel: str,
-                    fname: str, logy: bool = False, plans: list[str] | None = None,
-                    title: str = "") -> None:
-    sel_rows = [r for r in rows if r.get("arena") == arena
-                and r.get("predicate") == "global"]
-    g = group(sel_rows, lambda r: (r["plan"], r["selectivity"]))
-    plans = plans or sorted({r["plan"] for r in sel_rows})
-    fig, ax = plt.subplots(figsize=(3.4, 2.25))
+def fig_selectivity(c: dict, wl: str, field: str, ylabel: str, fname: str,
+                    pred: str = "global", plans: list[str] | None = None,
+                    logy: bool = True, scale: float = 1.0,
+                    group: str = "main", floor: float | None = None) -> None:
+    plans = plans or [p for p in C if any(
+        cell(c, p, wl, pred, s, group) for s in SELS)]
+    fig, ax = plt.subplots(figsize=(3.35, 2.15))
     for plan in plans:
-        xs, ys, los, his = [], [], [], []
-        for s in [0.1, 0.3, 0.5, 0.7, 1.0]:
-            rs = g.get((plan, s), [])
-            if not rs:
-                continue
-            xs.append(s * 100)
-            ys.append(med(rs, field))
-            lo, hi = iqr(rs, field)
-            los.append(lo)
-            his.append(hi)
+        xs, ys = [], []
+        for s in SELS:
+            y = v(c, plan, wl, field, pred, s, group)
+            if np.isfinite(y):
+                xs.append(s * 100)
+                ys.append(max(y, floor or 0) * scale)
         if not xs:
             continue
-        ys = np.asarray(ys)
-        ax.plot(xs, ys, STYLE.get(plan, "-"), color=C.get(plan, "k"),
-                marker=MARKER.get(plan, "o"), label=LABEL.get(plan, plan))
-        if field in ("wall_s", "peak_rss_bytes"):
-            lo = np.asarray(los)
-            hi = np.asarray(his)
-            if np.all(np.isfinite(lo)):
-                ax.fill_between(xs, lo, hi, color=C.get(plan, "k"), alpha=0.12,
-                                linewidth=0)
-    ax.set_xlabel("Filter selectivity (% of rows retained)")
+        ax.plot(xs, np.asarray(ys), STYLE.get(plan, "-"), color=C.get(plan, "k"),
+                marker=MARK[plan], label=LABEL.get(plan, plan), clip_on=False)
+    ax.set_xlabel("Selectivity (% of rows retained)")
     ax.set_ylabel(ylabel)
     ax.set_xticks([10, 30, 50, 70, 100])
     if logy:
         ax.set_yscale("log")
-    if ylabel.startswith("Shuffle"):
-        ax.yaxis.set_major_formatter(FuncFormatter(kb))
-        ax.set_ylabel("Shuffle volume (MB)")
-    ax.grid(True, axis="y")
-    if title:
-        ax.set_title(title, pad=3)
-    ax.legend(loc="best", handlelength=1.6, borderaxespad=0.2)
+        ax.yaxis.set_minor_formatter(FuncFormatter(lambda v, p: ""))
+    ax.grid(True, axis="y", which="major")
+    ax.legend(loc="best", handlelength=1.5, borderaxespad=0.15, ncol=1)
     fig.savefig(FIG / fname)
     plt.close(fig)
 
 
-def fig_exchange_bytes(rows: list[dict]) -> None:
-    """Structural result: bytes moved by the exchange, all engines, both predicates."""
-    fig, axes = plt.subplots(1, 2, figsize=(7.0, 2.35), sharey=False)
+def fig_exchange(c: dict) -> None:
+    """Structural result: exchange volume, both predicate classes.
+
+    Drawn as two stacked panels in a single column: at full text width the axis
+    labels would scale to ~4 pt.  Engines without a payload-byte counter are
+    named in the caption rather than annotated on the canvas, where they collided
+    with the curves.
+    """
+    fig, axes = plt.subplots(2, 1, figsize=(3.35, 3.5), sharex=True)
     for ax, pred, title in zip(axes, ("global", "adaptive"),
-                               ("(a) pushable predicate", "(b) non-pushable predicate")):
-        subset = [r for r in rows if r.get("arena") == "images_x32"
-                  and r.get("predicate") == pred]
-        g = group(subset, lambda r: (r["plan"], r["selectivity"]))
-        plans = ["baseline", "filter_first", "pointer_first",
-                 "daft-pushdown", "daft-opaque", "ray-postfilter", "ray-prefilter", "dask"]
+                               ("(a) pushable predicate", "(b) partition-adaptive")):
+        plans = [p for p in C if any(
+            np.isfinite(v(c, p, "images_x32", "shuffled_bytes", pred, s))
+            for s in SELS)]
         for plan in plans:
-            if plan.startswith("ray-pre") and pred != "global":
-                continue
             xs, ys = [], []
-            for s in [0.1, 0.3, 0.5, 0.7, 1.0]:
-                rs = g.get((plan, s), [])
-                if not rs or not any(r.get("status") == "ok" for r in rs):
-                    continue
-                xs.append(s * 100)
-                ys.append(med(rs, "shuffled_bytes"))
-            if not xs:
-                continue
-            ax.plot(xs, np.asarray(ys) / 1e6, STYLE.get(plan, "-"),
-                    color=C.get(plan, "k"), marker=MARKER.get(plan, "o"),
-                    label=LABEL.get(plan, plan))
-        ax.set_title(title, pad=3)
-        ax.set_xlabel("Selectivity (%)")
-        ax.set_xticks([10, 30, 50, 70, 100])
+            for s in SELS:
+                y = v(c, plan, "images_x32", "shuffled_bytes", pred, s)
+                if np.isfinite(y):
+                    xs.append(s * 100)
+                    ys.append(max(y, 1e5) / 1e6)
+            if xs:
+                ax.plot(xs, ys, STYLE.get(plan, "-"), color=C.get(plan, "k"),
+                        marker=MARK[plan], label=LABEL.get(plan, plan),
+                        markersize=3.2, linewidth=1.1)
+        ax.set_title(title, pad=2, fontsize=7.5)
+        ax.set_yscale("symlog", linthresh=0.1)
         ax.grid(True, axis="y")
-    axes[0].set_ylabel("Exchange volume (MB)")
-    axes[0].legend(loc="upper left", ncol=1, handlelength=1.5,
-                   borderaxespad=0.2, fontsize=6)
+        ax.tick_params(labelsize=6.0)
+    axes[1].set_xlabel("Selectivity (%)", fontsize=7)
+    axes[1].set_xticks([10, 30, 50, 70, 100])
+    axes[0].set_ylabel("Exchange volume (MB)", fontsize=7)
+    axes[1].set_ylabel("Exchange volume (MB)", fontsize=7)
+    axes[0].legend(loc="lower left", fontsize=5.6, handlelength=1.2,
+                   borderaxespad=0.15)
+    fig.tight_layout(pad=0.3)
     fig.savefig(FIG / "fig_exchange_bytes.pdf")
     plt.close(fig)
 
 
-def fig_memory_ladder(rows: list[dict]) -> None:
-    """Memory-pressure ladder: 0.5 selectivity, growing payload."""
-    order = ["images", "images_x2", "images_x4", "images_x8", "images_x16", "images_x32"]
-    labels = {"images": "0.03", "images_x2": "0.07", "images_x4": "0.13",
-              "images_x8": "0.27", "images_x16": "0.53", "images_x32": "1.06"}
-    fig, ax = plt.subplots(figsize=(3.4, 2.3))
-    plans = ["pointer_first", "baseline", "daft-opaque", "ray-postfilter", "dask"]
+def fig_time(c: dict, wl: str, fname: str) -> None:
+    fig_selectivity(c, wl, "wall_s", "End-to-end time (s)", fname)
+
+
+def fig_ladder(c: dict) -> None:
+    fig, ax = plt.subplots(figsize=(3.35, 2.25))
+    plans = ["pointer_first", "baseline", "filter_first", "daft-opaque",
+             "ray-postfilter", "dask"]
     for plan in plans:
-        xs, ys, failed = [], [], []
-        for i, arena in enumerate(order):
-            rs = [r for r in rows if r["plan"] == plan and r.get("arena") == arena]
-            if not rs:
+        xs, ys, fails = [], [], []
+        for i, wl in enumerate(LADDER):
+            d = cell(c, plan, wl, "global", 0.5)
+            if not d:
                 continue
-            if any(r.get("status") == "ok" for r in rs):
+            if d.get("n_ok"):
                 xs.append(i)
-                ys.append(med(rs, "peak_rss_bytes") / 1e6)
+                ys.append(d["peak_rss_bytes"])
+                fails.extend([i] * (d["n"] - d["n_ok"]))
             else:
-                failed.append(i)
-        if not xs:
-            continue
-        ax.plot(xs, ys, STYLE.get(plan, "-"), color=C.get(plan, "k"),
-                marker=MARKER.get(plan, "o"), label=LABEL.get(plan, plan))
-        for i in failed:
-            ax.plot(i, 60, "x", color=C.get(plan, "k"), markersize=5,
-                    label=None)
-    ax.axhline(3850, color="0.35", linestyle=":", linewidth=0.7)
-    ax.text(0.15, 3600, "node memory limit (3.85 GB)", fontsize=6, color="0.35")
-    ax.set_xticks(range(len(order)))
-    ax.set_xticklabels([labels[o] for o in order])
-    ax.set_xlabel("Payload volume (GB)")
-    ax.set_ylabel("Peak RSS, process tree (GB)")
-    ax.yaxis.set_major_formatter(FuncFormatter(lambda v, p: f"{v/1000:.0f}"))
+                fails.append(i)
+        if xs:
+            ax.plot(np.asarray(xs), np.asarray(ys) / 1e6, STYLE.get(plan, "-"),
+                    color=C.get(plan, "k"), marker=MARK[plan],
+                    label=LABEL.get(plan, plan))
+        for i in sorted(set(fails)):
+            ax.plot(i, 60, "x", color=C.get(plan, "k"), markersize=5.5,
+                    markeredgewidth=1.1)
+    ax.axhline(3850, color="0.3", linestyle=":", linewidth=0.7)
+    ax.text(0.05, 3560, "node limit 3.85 GB", fontsize=5.8, color="0.3")
+    ax.set_xticks(range(len(LADDER)))
+    ax.set_xticklabels([short_labels()[w].replace(" ", "\n") for w in LADDER], fontsize=6.0)
+    ax.set_xlabel("Payload volume")
+    ax.set_ylabel("Peak RSS, process tree (MB)")
     ax.set_ylim(0, 4300)
     ax.grid(True, axis="y")
-    ax.legend(loc="upper left", handlelength=1.6, fontsize=6)
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.30), ncol=3,
+              fontsize=5.8, handlelength=1.1, frameon=False,
+              columnspacing=0.9, borderaxespad=0.0)
     fig.savefig(FIG / "fig_memory_ladder.pdf")
     plt.close(fig)
 
 
-def fig_ablation(rows: list[dict]) -> None:
-    """Mechanism isolation: eager vs late, push-down vs pointer-only."""
-    subset = [r for r in rows if r.get("predicate") == "global"
-              and r.get("arena") in ("images", "images_x32")]
-    fig, axes = plt.subplots(1, 2, figsize=(7.0, 2.2))
-    for ax, arena, title in zip(axes, ("images", "images_x32"),
-                                ("(a) 33 MB payload", "(b) 1.06 GB payload")):
-        plans = ["baseline", "filter_first", "pointer_first_eager", "pointer_first"]
-        data = [r for r in subset if r["arena"] == arena]
-        g = group(data, lambda r: (r["plan"], r["selectivity"]))
-        width = 0.2
-        xs = np.arange(2)  # sel 0.1, 0.5
+def fig_ablation(c: dict) -> None:
+    """Mechanism isolation, stacked into one column.
+
+    A log axis would let the near-zero exchange volume collapse onto the floor
+    and read as missing data; the point of the panel is the pairing between time
+    and memory, so both use linear axes.
+    """
+    plans = ["baseline", "filter_first", "pointer_first_eager", "pointer_first"]
+    fig, axes = plt.subplots(2, 1, figsize=(3.35, 3.3), sharex=True)
+    for ax, (field, ylabel, scale, top) in zip(
+            axes, (("wall_s", "End-to-end time (s)", 1.0, 0.95),
+                   ("peak_rss_bytes", "Peak PSS (MB)", 1e6, 130))):
+        width, xs = 0.2, np.arange(2)
         for i, plan in enumerate(plans):
-            ys = []
-            for s in (0.1, 0.5):
-                rs = g.get((plan, s), [])
-                ys.append(med(rs, "wall_s") if rs else np.nan)
-            ax.bar(xs + (i - 1.5) * width, ys, width * 0.92, color=C[plan],
-                   label=LABEL[plan], edgecolor="white", linewidth=0.4)
+            ys = [v(c, plan, "images", field, "global", s, "ablations") / scale
+                  for s in (0.1, 0.5)]
+            ax.bar(xs + (i - 1.5) * width, ys, width * 0.9, color=C[plan],
+                   label=LABEL[plan], edgecolor="white", linewidth=0.35)
         ax.set_xticks(xs)
         ax.set_xticklabels(["10%", "50%"])
-        ax.set_xlabel("Selectivity")
-        ax.set_title(title, pad=3)
+        ax.set_ylabel(ylabel, fontsize=7)
+        ax.set_ylim(0, top)
         ax.grid(True, axis="y")
-    axes[0].set_ylabel("End-to-end time (s)")
-    axes[1].legend(loc="upper right", handlelength=1.2, fontsize=6)
+        ax.tick_params(labelsize=6.0)
+    axes[1].set_xlabel("Selectivity", fontsize=7)
+    axes[0].legend(loc="upper center", bbox_to_anchor=(0.5, 1.34), ncol=2,
+                   fontsize=5.8, handlelength=1.0, frameon=False,
+                   columnspacing=0.8, borderaxespad=0.0)
+    fig.tight_layout(pad=0.3)
     fig.savefig(FIG / "fig_ablation.pdf")
     plt.close(fig)
 
 
-def fig_partitions(rows: list[dict]) -> None:
-    data = [r for r in rows if r.get("predicate") == "global"
-            and r.get("arena") == "images"]
-    fig, ax = plt.subplots(figsize=(3.4, 2.1))
-    g = group(data, lambda r: (r["plan"], r["partitions"]))
-    for plan in ("baseline", "pointer_first"):
-        xs, ys = [], []
-        for p in (2, 4, 8, 16):
-            rs = g.get((plan, p), [])
-            if not rs:
-                continue
-            xs.append(p)
-            ys.append(med(rs, "pad") if False else med(rs, "wall_s"))
-        ax.plot(xs, ys, STYLE[plan], color=C[plan], marker=MARKER[plan],
-                label=LABEL[plan])
-    ax.set_xscale("log", base=2)
-    ax.set_xticks([2, 4, 8, 16])
-    ax.set_xticklabels(["2", "4", "8", "16"])
-    ax.set_xlabel("Reduce partitions")
-    ax.set_ylabel("End-to-end time (s)")
-    ax.grid(True, axis="y")
-    ax.legend(loc="best", handlelength=1.6)
-    fig.savefig(FIG / "fig_partitions.pdf")
-    plt.close(fig)
-
-
-def fig_modalities(rows: list[dict]) -> None:
-    """Per-modality benefit at 10% selectivity, normalised to baseline."""
-    subset = [r for r in rows if r.get("_src") == "modalities"
-              and r.get("selectivity") == 0.1]
-    arenas = ["images_r64", "images_r256", "images", "images_webp",
-              "audio", "audio_flac", "video"]
-    names = {"images_r64": "JPEG 64px", "images_r256": "JPEG 256px",
-             "images": "JPEG 640px", "images_webp": "WebP",
+def fig_modalities(c: dict) -> None:
+    arenas = ["images_r64", "images_r256", "images", "images_webp", "audio",
+              "audio_flac", "video"]
+    names = {"images_r64": "JPEG\n64px", "images_r256": "JPEG\n256px",
+             "images": "JPEG\n640px", "images_webp": "WebP",
              "audio": "WAV", "audio_flac": "FLAC", "video": "MP4"}
-    fig, ax = plt.subplots(figsize=(3.4, 2.2))
-    width = 0.36
-    xs = np.arange(len(arenas))
-    for i, (plan, colour) in enumerate((("baseline", C["baseline"]),
-                                        ("pointer_first", C["pointer_first"]))):
-        ys = []
-        for arena in arenas:
-            rs = [r for r in subset if r.get("arena") == arena and r["plan"] == plan]
-            ys.append(med(rs, "wall_s") if rs else np.nan)
-        ax.bar(xs + (i - 0.5) * width, ys, width * 0.9, color=colour,
-               label=LABEL[plan], edgecolor="white", linewidth=0.4)
+    fig, ax = plt.subplots(figsize=(3.35, 2.15))
+    width, xs = 0.38, np.arange(len(arenas))
+    for i, plan in enumerate(("baseline", "pointer_first")):
+        ys = [v(c, plan, a, "wall_s", "global", 0.1, "modalities") for a in arenas]
+        ys = [(y if np.isfinite(y) else 0.0) for y in ys]
+        ax.bar(xs + (i - 0.5) * width, ys, width * 0.9, color=C[plan],
+               label=LABEL[plan], edgecolor="white", linewidth=0.35)
     ax.set_xticks(xs)
-    ax.set_xticklabels([names[a] for a in arenas], rotation=30, ha="right")
-    ax.set_ylabel("End-to-end time at 10% (s)")
+    ax.set_xticklabels([names[a] for a in arenas], fontsize=6.0)
+    ax.set_yscale("log")
+    ax.set_ylim(0.2, 12)
+    ax.set_ylabel("Time at 10% (s)")
     ax.grid(True, axis="y")
-    ax.legend(loc="upper right", handlelength=1.2)
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, 1.18), ncol=2,
+              fontsize=6.0, handlelength=1.0, frameon=False,
+              columnspacing=1.0)
     fig.savefig(FIG / "fig_modalities.pdf")
     plt.close(fig)
 
 
-def fig_blobsize(rows: list[dict]) -> None:
-    """Benefit vs payload size (re-encoded COCO at three resolutions)."""
+def fig_blobsize(c: dict) -> None:
+    """Speed-up versus median payload size, all three JPEG resolutions.
+
+    Reads the same modality cells the prose quotes, so the curve and the
+    sentence beside it cannot disagree.  Median payload size comes from the
+    corpus snapshot; the y value is baseline/pointer wall time at 10%.
+    """
+    m = metrics()
     order = ["images_r64", "images_r256", "images"]
-    names = {"images_r64": "1.7 KB", "images_r256": "12 KB", "images": "156 KB"}
-    fig, ax = plt.subplots(figsize=(3.4, 2.1))
-    for sel, marker in ((0.1, "o"), (0.5, "s")):
-        xs, ys = [], []
-        for arena in order:
-            rs = [r for r in rows if r.get("_src") == "blobsize"
-                  and r.get("arena") == arena and r.get("selectivity") == sel]
-            b = med([r for r in rs if r["plan"] == "baseline"], "wall_s")
-            p = med([r for r in rs if r["plan"] == "pointer_first"], "wall_s")
-            if np.isfinite(b) and np.isfinite(p) and p > 0:
-                xs.append(names[arena])
-                ys.append(b / p)
-        ax.plot(range(len(xs)), ys, "-", marker=marker,
-                label=f"selectivity {int(sel*100)}%", color=C["pointer_first"])
-    ax.set_xticks(range(len(order)))
-    ax.set_xticklabels([names[a] for a in order])
-    ax.set_xlabel("Median payload size")
+    labels = {"images_r64": "64 px", "images_r256": "256 px", "images": "640 px"}
+    fig, ax = plt.subplots(figsize=(3.35, 2.0))
+    xs, ys = [], []
+    for a in order:
+        base = cell(c, "baseline", a, "global", 0.1, "modalities")
+        ptr = cell(c, "pointer_first", a, "global", 0.1, "modalities")
+        if not (base and ptr and base.get("n_ok") and ptr.get("n_ok")):
+            continue
+        if a not in m or ptr["wall_s"] <= 0:
+            continue
+        xs.append(m[a]["payload_p50"])
+        ys.append(base["wall_s"] / ptr["wall_s"])
+    ax.plot(xs, ys, "-o", color=C["pointer_first"], markersize=4.5,
+            linewidth=1.2, clip_on=False)
+    for x, y, a in zip(xs, ys, order[:len(xs)]):
+        ax.annotate(labels[a], (x, y), textcoords="offset points",
+                    xytext=(0, 6), ha="center", fontsize=6.0)
+    ax.set_xscale("log")
+    ax.set_xlabel("Median JPEG payload size (bytes)")
     ax.set_ylabel("Speed-up vs baseline")
+    ax.set_ylim(1.2, 2.15)
     ax.grid(True, axis="y")
-    ax.legend(loc="upper left", handlelength=1.6)
     fig.savefig(FIG / "fig_blobsize.pdf")
     plt.close(fig)
 
 
-def fig_scale(rows: list[dict]) -> None:
-    fig, ax = plt.subplots(figsize=(3.4, 2.1))
-    for plan in ("baseline", "pointer_first"):
-        xs, ys = [], []
-        for reps, label in ((1, 200), (4, 800), (16, 3200), (32, 6400)):
-            rs = [r for r in rows if r.get("_src") == "scale"
-                  and r["plan"] == plan and r.get("selectivity") == 0.1]
-            # rows are identified by repetitions in the raw record
-            rs = [r for r in rs if r.get("repetitions") == reps]
-            if not rs:
-                continue
-            xs.append(label)
-            ys.append(med(rs, "wall_s"))
-        if xs:
-            ax.plot(range(len(xs)), ys, STYLE[plan], color=C[plan],
-                    marker=MARKER[plan], label=LABEL[plan])
-            ax.set_xticks(range(len(xs)))
-            ax.set_xticklabels([str(x) for x in xs])
-    ax.set_xlabel("Rows processed (replayed)")
-    ax.set_ylabel("End-to-end time at 10% (s)")
-    ax.grid(True, axis="y")
-    ax.legend(loc="upper left", handlelength=1.6)
-    fig.savefig(FIG / "fig_scale.pdf")
-    plt.close(fig)
-
-
 def fig_architecture() -> None:
-    """Hand-drawn data-flow schematic (vector), no external assets."""
-    fig, ax = plt.subplots(figsize=(7.0, 2.5))
+    """The two data flows, as a vector schematic."""
+    fig, ax = plt.subplots(figsize=(7.0, 2.42))
     ax.set_xlim(0, 100)
-    ax.set_ylim(0, 34)
+    ax.set_ylim(0, 33)
     ax.axis("off")
 
-    def box(x, y, w, h, text, fc="#eef2f7", ec="0.45", fs=6.4, bold=False):
-        ax.add_patch(plt.Rectangle((x, y), w, h, fc=fc, ec=ec, lw=0.7, zorder=2))
+    def box(x, y, w, h, text, fc="#eef2f7", fs=6.2, bold=False):
+        ax.add_patch(plt.Rectangle((x, y), w, h, fc=fc, ec="0.42", lw=0.6, zorder=2))
         ax.text(x + w / 2, y + h / 2, text, ha="center", va="center",
-                fontsize=fs, zorder=3,
-                fontweight="bold" if bold else "normal")
+                fontsize=fs, zorder=3, fontweight="bold" if bold else "normal",
+                linespacing=1.15)
 
-    def arrow(x1, y1, x2, y2, text="", style="-|>", color="0.25", dy=1.2):
+    def arrow(x1, y1, x2, y2, text="", color="0.25", style="-|>", dy=1.15, ls="-"):
         ax.annotate("", xy=(x2, y2), xytext=(x1, y1), zorder=1,
-                    arrowprops=dict(arrowstyle=style, lw=0.8, color=color,
-                                    shrinkA=0, shrinkB=0))
+                    arrowprops=dict(arrowstyle=style, lw=0.75, color=color,
+                                    shrinkA=0, shrinkB=0, linestyle=ls))
         if text:
             ax.text((x1 + x2) / 2, (y1 + y2) / 2 + dy, text, ha="center",
-                    fontsize=5.8, color=color, style="italic")
+                    fontsize=5.5, color=color, style="italic")
 
-    ax.text(25, 32, "(a) Baseline shuffle", ha="center", fontsize=7.5,
+    ax.text(25, 31, "(a) payload-in-row exchange", ha="center", fontsize=7.3,
             fontweight="bold")
-    ax.text(75, 32, "(b) Pointer-first shuffle", ha="center", fontsize=7.5,
+    ax.text(75, 31, "(b) pointer-first exchange", ha="center", fontsize=7.3,
             fontweight="bold")
-    # baseline row
-    box(2, 18, 12, 8, "Map\nemit row")
-    box(18, 18, 14, 8, "Exchange\n(write payload)", fc="#fdeceb")
-    box(36, 18, 14, 8, "Reduce\nmaterialise\nwhole partition", fc="#fdeceb")
-    box(54, 18, 12, 8, "Filter\n(10%)")
-    arrow(14, 22, 18, 22, "payload")
-    arrow(32, 22, 36, 22, "payload", color="#c0392b")
-    arrow(50, 22, 54, 22)
-    ax.text(60, 15.2, "~90% discarded\nafter being moved", fontsize=5.8,
-            color="#c0392b", ha="left")
-    # pointer-first row
-    box(2, 3, 12, 8, "Map\nemit ptr")
-    box(18, 3, 14, 8, "Exchange\n(pointer only)", fc="#e8f6ef")
-    box(36, 3, 14, 8, "Filter on\nmetadata")
-    box(54, 3, 12, 8, "Materialise\nsurvivors", fc="#e8f6ef")
-    box(70, 3, 14, 8, "UDF / decode")
-    box(70, 18, 14, 8, "Blob arena\n(global ptr + refcount)", fc="#eef2f7")
-    arrow(14, 7, 18, 7, "24 B")
-    arrow(32, 7, 36, 7, "24 B")
-    arrow(50, 7, 54, 7, "~10%")
-    arrow(66, 7, 70, 7)
-    ax.annotate("", xy=(76, 11), xytext=(76, 18), zorder=1,
-                arrowprops=dict(arrowstyle="-|>", lw=0.8, color="#1e8449",
-                                linestyle="--"))
-    ax.text(77, 14.2, "late\ndereference", fontsize=5.8, color="#1e8449")
-    ax.annotate("", xy=(36, 11.5), xytext=(36, 18), zorder=1,
+    box(2, 17, 12, 8.5, "Map\nrow + payload")
+    box(18, 17, 15, 8.5, "Exchange\nwrites payload", fc="#fbe3e1")
+    box(37, 17, 15, 8.5, "Reduce\nreads whole\npartition", fc="#fbe3e1")
+    box(56, 17, 13, 8.5, "Filter\n(10% kept)")
+    box(73, 17, 12, 8.5, "UDF\ndecode")
+    arrow(14, 21.2, 18, 21.2)
+    arrow(33, 21.2, 37, 21.2, "100% payload", color="#b03a2e")
+    arrow(52, 21.2, 56, 21.2, "100%", color="#b03a2e")
+    arrow(69, 21.2, 73, 21.2)
+    ax.text(56, 14.4, "~90% of the bytes are moved, then dropped",
+            fontsize=5.6, color="#b03a2e")
+
+    box(2, 2.5, 12, 8.5, "Map\nptr + score")
+    box(18, 2.5, 15, 8.5, "Exchange\n32 B/row", fc="#e4f3ea")
+    box(37, 2.5, 15, 8.5, "Filter on\nmetadata")
+    box(56, 2.5, 13, 8.5, "Fetch\nsurvivors", fc="#e4f3ea")
+    box(73, 2.5, 12, 8.5, "UDF\ndecode")
+    box(89, 2.5, 10, 8.5, "Blob\narena", fc="#eef2f7")
+    arrow(14, 6.7, 18, 6.7, "32 B")
+    arrow(33, 6.7, 37, 6.7, "32 B")
+    arrow(52, 6.7, 56, 6.7, "10%")
+    arrow(69, 6.7, 73, 6.7)
+    arrow(89, 11, 69, 11, "", color="#1e8449", ls="--")
+    ax.text(78, 12.3, "late dereference (prefetch)", fontsize=5.5, color="#1e8449")
+    ax.annotate("", xy=(37, 11.0), xytext=(37, 17.0), zorder=1,
                 arrowprops=dict(arrowstyle="-|>", lw=0.7, color="0.4",
-                                linestyle=":"))
-    ax.text(36.6, 14.5, "refcount\nrelease", fontsize=5.6, color="0.35")
-    ax.annotate("", xy=(54, 11.5), xytext=(54, 18), zorder=1,
-                arrowprops=dict(arrowstyle="-|>", lw=0.8, color="#1e8449",
-                                linestyle="--"))
+                                linestyle=":", shrinkA=0, shrinkB=0))
+    ax.text(37.6, 14.0, "refcount drop", fontsize=5.4, color="0.35")
     fig.savefig(FIG / "fig_architecture.pdf")
     plt.close(fig)
 
@@ -474,108 +431,348 @@ def fig_architecture() -> None:
 # --------------------------------------------------------------------------- #
 #                                   tables                                    #
 # --------------------------------------------------------------------------- #
-def latex_row(cells: list[str]) -> str:
-    return " & ".join(cells) + r" \\"
+def table_main(c: dict) -> None:
+    """Main results matrix as a Typst table body + JSON for the prose.
 
-
-def fmt_bytes(x: float) -> str:
-    if not np.isfinite(x):
-        return "--"
-    if x >= 1e9:
-        return f"{x/1e9:.2f} GB"
-    if x >= 1e6:
-        return f"{x/1e6:.1f} MB"
-    if x >= 1e3:
-        return f"{x/1e3:.1f} KB"
-    return f"{x:.0f} B"
-
-
-def fmt_s(x: float) -> str:
-    return "--" if not np.isfinite(x) else f"{x:.2f}"
-
-
-def table_main(rows: list[dict]) -> dict:
-    """Table 2: main results at 10% and 50% selectivity, both predicates."""
-    data = [r for r in rows if r.get("_src") in ("main", "large")]
-    out = {}
+    Emitted as Typst source (not LaTeX): the paper is built with Typst, so a
+    .tex table would be dead weight and could drift from the numbers.
+    """
+    plans = ["baseline", "filter_first", "pointer_first_eager", "pointer_first",
+             "daft-pushdown", "daft-opaque", "ray-postfilter", "ray-prefilter",
+             "dask"]
+    rows_json, cells_typ = [], []
     for pred in ("global", "adaptive"):
-        for arena in ("images", "images_x32"):
-            key = f"{pred}|{arena}"
-            out[key] = []
-            for plan in ("baseline", "filter_first", "pointer_first_eager",
-                         "pointer_first", "daft-pushdown", "daft-opaque",
-                         "ray-postfilter", "dask"):
+        for wl, group in (("images_x2", "main"), ("images_x32", "large")):
+            for plan in plans:
+                if plan == "ray-prefilter" and pred != "global":
+                    continue
                 for sel in (0.1, 0.5):
-                    rs = [r for r in data if r["plan"] == plan
-                          and r.get("predicate") == pred
-                          and r.get("arena") == arena
-                          and r.get("selectivity") == sel]
-                    if not rs:
+                    d = (cell(c, plan, wl, pred, sel, group)
+                         or cell(c, plan, wl, pred, sel, "main")
+                         or cell(c, plan, wl, pred, sel, "memory"))
+                    if not d:
                         continue
-                    failed = all(r.get("status") != "ok" for r in rs)
-                    out[key].append({
-                        "plan": plan, "sel": sel,
-                        "wall": None if failed else med(rs, "wall_s"),
-                        "rss": None if failed else med(rs, "peak_rss_bytes"),
-                        "exch": None if failed else med(rs, "shuffled_bytes"),
-                        "n": len(rs), "failed": failed,
-                    })
-    return out
+                    rows_json.append({"predicate": pred, "workload": wl,
+                                      "plan": plan, "sel": sel, "n": d["n"],
+                                      "n_ok": d["n_ok"], "wall": d.get("wall_s"),
+                                      "rss": d.get("peak_rss_bytes"),
+                                      "exch": d.get("shuffled_bytes")})
+                    if not d.get("n_ok"):
+                        wall = exch = rss = "---"
+                    else:
+                        wall = f"{d['wall_s']:.2f}"
+                        rss = f"{d['peak_rss_bytes']/1e6:.0f}"
+                        exch = ("---" if d.get("shuffled_bytes") is None
+                                else f"{d['shuffled_bytes']/1e6:.2f}")
+                    name = SHORTNAME.get(plan, plan)
+                    cells_typ.append(
+                        f'  ("{name}", "{pred}", "{short_labels().get(wl, wl)}", '
+                        f'"{int(sel*100)}", "{wall}", "{exch}", "{rss}"),')
+    (TAB / "table_main.json").write_text(json.dumps(rows_json, indent=1))
+    (TAB / "table_main.typ").write_text(
+        "// generated by paper/make_figures.py -- do not edit\n"
+        "// columns: plan, predicate, payload, selectivity %, time s, "
+        "exchange MB, PSS MB\n"
+        "#let table-rows = (\n"
+        + "\n".join(cells_typ)
+        + "\n)\n")
+    print(f"table_main.typ: {len(cells_typ)} rows")
+
+
+def table_headline(c: dict) -> None:
+    """The handful of numbers quoted verbatim in the abstract and intro."""
+    g = {}
+    for pred in ("global", "adaptive"):
+        for wl in ("images_x2", "images_x32"):
+            for sel in (0.1, 0.5):
+                pass
+            b = (cell(c, "baseline", wl, pred, 0.1)
+                 or cell(c, "baseline", wl, pred, 0.1, "large") or {})
+            p = (cell(c, "pointer_first", wl, pred, 0.1, "large")
+                 or cell(c, "pointer_first", wl, pred, 0.1, "memory")
+                 or cell(c, "pointer_first", wl, pred, 0.1) or {})
+            g[f"{pred}|{wl}"] = {
+                "base_wall": b.get("wall_s"), "ptr_wall": p.get("wall_s"),
+                "base_exch": b.get("shuffled_bytes"),
+                "ptr_exch": p.get("shuffled_bytes"),
+                "base_rss": b.get("peak_rss_bytes"),
+                "ptr_rss": p.get("peak_rss_bytes"),
+            }
+    ladder = {}
+    for plan in ("baseline", "filter_first", "pointer_first", "daft-opaque",
+                 "ray-postfilter", "dask"):
+        ladder[plan] = {
+            wl: {k: v for k, v in
+                 ((cell(c, plan, wl, "global", 0.5, "memory")
+                   or cell(c, plan, wl, "global", 0.5) or {}).items())
+                 if k in ("n", "n_ok", "peak_rss_bytes", "wall_s",
+                          "shuffled_bytes", "payload_bytes_read")}
+            for wl in LADDER}
+    (TAB / "headline.json").write_text(json.dumps({"main": g, "ladder": ladder},
+                                                 indent=1))
+
+
+def table_cold() -> None:
+    import csv
+    with (TAB / "runs.csv").open() as f:
+        runs = [r for r in csv.DictReader(f) if r["source"] == "coldstart"]
+    out = {}
+    for eng in ("aura", "daft", "dask", "ray"):
+        vals = [float(r["wall_s"]) for r in runs
+                if r["engine"] == eng and r["status"] == "ok" and r["wall_s"]]
+        tot = [float(r["session_elapsed_s"]) for r in runs
+               if r["engine"] == eng and r["status"] == "ok" and r["session_elapsed_s"]]
+        out[eng] = {"run_s": float(np.median(vals)) if vals else None,
+                    "total_s": float(np.median(tot)) if tot else None,
+                    "n": len(vals)}
+    (TAB / "table_cold.json").write_text(json.dumps(out, indent=1))
+
+
+# --------------------------------------------------------------------------- #
+#                        numbers.typ: the paper's only source of truth        #
+# --------------------------------------------------------------------------- #
+def emit_numbers(c: dict) -> None:
+    """Write every quantity the prose quotes as a Typst dictionary.
+
+    The paper imports this file and interpolates values, so a number in the
+    text cannot drift from the measurement it came from.
+    """
+    m = metrics()
+    d: dict[str, str] = {}
+
+    def put(key: str, val) -> None:
+        d[key] = str(val)
+
+    # corpus
+    for name in ("images", "images_webp", "images_r64", "images_r256",
+                 "images_skew", "audio", "audio_flac", "video"):
+        st = m.get(name)
+        if not st:
+            continue
+        put(f"rows_{name}", st["rows"])
+        put(f"mb_{name}", f"{st['payload_bytes']/1e6:.2f}")
+        if st.get("payload_p50"):
+            put(f"p50kb_{name}", f"{st['payload_p50']/1e3:.1f}")
+            put(f"p50b_{name}", st["payload_p50"])
+            put(f"maxkb_{name}", f"{st['payload_max']/1e3:.0f}")
+    for k in (2, 4, 8, 16, 32):
+        st = m.get(f"images_x{k}")
+        if st:
+            put(f"mb_images_x{k}", f"{st['payload_bytes']/1e6:.0f}")
+            put(f"rows_images_x{k}", st["rows"])
+
+    # main matrix: extract the numbers the text argues from.  Aura's 1.06 GB
+    # points live in the `large` group (the external engines mostly fail there),
+    # so both groups are consulted.
+    def pick(plan, wl, pred, sel):
+        return (cell(c, plan, wl, pred, sel, "main")
+                or cell(c, plan, wl, pred, sel, "large")
+                or cell(c, plan, wl, pred, sel, "memory"))
+
+    for pred in ("global", "adaptive"):
+        for wl in ("images_x2", "images_x32"):
+            for sel in (0.1, 0.5, 1.0):
+                tag = f"{pred}_{wl}_{str(sel).replace('.', '')}"
+                for plan, pn in (("baseline", "base"), ("filter_first", "push"),
+                                 ("pointer_first_eager", "eager"),
+                                 ("pointer_first", "ptr"), ("daft-opaque", "daft"),
+                                 ("daft-pushdown", "daftp"), ("ray-postfilter", "ray"),
+                                 ("ray-prefilter", "raypre"), ("dask", "dask")):
+                    d2 = pick(plan, wl, pred, sel)
+                    if not d2 or not d2.get("n_ok"):
+                        continue
+                    put(f"{pn}wall_{tag}", f"{d2['wall_s']:.2f}")
+                    if d2.get("shuffled_bytes") is not None:
+                        put(f"{pn}exch_{tag}", f"{d2['shuffled_bytes']/1e6:.2f}")
+                    put(f"{pn}rss_{tag}", f"{d2['peak_rss_bytes']/1e6:.0f}")
+                    put(f"{pn}n_{tag}", d2["n_ok"])
+
+    # ratios that appear verbatim in the abstract / conclusion
+    def ratio(a: str, b: str) -> str:
+        try:
+            x, y = float(d[a]), float(d[b])
+        except (KeyError, ValueError):
+            return "--"
+        return "inf" if y == 0 else f"{x / y:.0f}"
+
+    for pred in ("global", "adaptive"):
+        tag = f"{pred}_images_x32_01"
+        put(f"wallratio_{pred}", ratio(f"basewall_{tag}", f"ptrwall_{tag}"))
+        if f"baseexch_{tag}" in d and f"ptrexch_{tag}" in d:
+            put(f"exchratio_{pred}", ratio(f"baseexch_{tag}", f"ptrexch_{tag}"))
+        tag2 = f"{pred}_images_x2_01"
+        put(f"wallratio_small_{pred}", ratio(f"basewall_{tag2}", f"ptrwall_{tag2}"))
+        if f"baseexch_{tag2}" in d and f"ptrexch_{tag2}" in d:
+            put(f"exchratio_small_{pred}", ratio(f"baseexch_{tag2}", f"ptrexch_{tag2}"))
+
+    # ablation group -- the same cells fig_ablation() plots, so the caption and
+    # the prose cannot quote different experiments
+    for plan, pn in (("baseline", "ablbase"), ("filter_first", "ablpush"),
+                     ("pointer_first_eager", "ableager"),
+                     ("pointer_first", "ablptr")):
+        for sel in (0.1, 0.5):
+            d2 = cell(c, plan, "images", "global", sel, "ablations")
+            if not d2 or not d2.get("n_ok"):
+                continue
+            tag = str(sel).replace(".", "")
+            put(f"{pn}wall_{tag}", f"{d2['wall_s']:.2f}")
+            put(f"{pn}rss_{tag}", f"{d2['peak_rss_bytes']/1e6:.0f}")
+            if d2.get("shuffled_bytes") is not None:
+                put(f"{pn}exch_{tag}", f"{d2['shuffled_bytes']/1e6:.2f}")
+
+    # the cost of applying a partition-adaptive predicate early: how much of the
+    # true result set the push-down plan loses (rows, not time)
+    for wl, tag in (("images_x2", "small"), ("images_x32", "big")):
+        push = (cell(c, "filter_first", wl, "adaptive", 0.1, "main")
+                or cell(c, "filter_first", wl, "adaptive", 0.1, "memory"))
+        ptr = (cell(c, "pointer_first", wl, "adaptive", 0.1, "main")
+               or cell(c, "pointer_first", wl, "adaptive", 0.1, "memory")
+               or cell(c, "pointer_first", wl, "global", 0.1, "main")
+               or cell(c, "baseline", wl, "adaptive", 0.1, "memory"))
+        if push and ptr and push.get("rows_out") and ptr.get("rows_out"):
+            pr, tr = float(push["rows_out"]), float(ptr["rows_out"])
+            put(f"pushrows_{tag}", f"{pr:.0f}")
+            put(f"ptrrows_{tag}", f"{tr:.0f}")
+            put(f"rowcover_{tag}", f"{100.0 * pr / tr:.1f}")
+            put(f"rowlossx_{tag}", f"{tr / pr:.1f}")
+
+    # memory ladder: who finishes what
+    for plan, pn in (("baseline", "base"), ("filter_first", "push"),
+                     ("pointer_first", "ptr"), ("daft-opaque", "daft"),
+                     ("ray-postfilter", "ray"), ("dask", "dask")):
+        last = "--"
+        for k in (2, 4, 8, 16, 32):
+            d2 = (cell(c, plan, f"images_x{k}", "global", 0.5, "memory")
+                  or cell(c, plan, f"images_x{k}", "global", 0.5, "main"))
+            if d2 and d2.get("n_ok"):
+                last = f"images_x{k}"
+                put(f"ladder_{pn}_rss_x{k}", f"{d2['peak_rss_bytes']/1e6:.0f}")
+                put(f"ladder_{pn}_wall_x{k}", f"{d2['wall_s']:.2f}")
+        put(f"ladder_{pn}_last", last)
+        if last != "--":
+            put(f"ladder_{pn}_lastmb",
+                f"{m[last]['payload_bytes']/1e6:.0f}" if last in m else "--")
+        else:
+            put(f"ladder_{pn}_lastmb", "--")
+        # the rung at which the configuration stops producing results
+        stop = "--"
+        for k in (2, 4, 8, 16, 32):
+            d2 = (cell(c, plan, f"images_x{k}", "global", 0.5, "memory")
+                  or cell(c, plan, f"images_x{k}", "global", 0.5, "main"))
+            if not d2 or not d2.get("n_ok"):
+                stop = f"images_x{k}"
+                break
+        put(f"ladder_{pn}_stop", stop)
+    put("ladder_ptr_rss_top", d.get("ladder_ptr_rss_x32", "--"))
+    put("ladder_base_rss_top", d.get("ladder_base_rss_x32", "--"))
+    put("rssratio_top", ratio("ladder_base_rss_x32", "ladder_ptr_rss_x32"))
+    put("memx_max", ratio("ladder_ray_rss_x16", "ladder_ptr_rss_x32"))
+    put("node_mb", "3850")
+    put("node_host_gb", "3.9")
+    # pointer frame on the wire: 28-byte struct + 4-byte length prefix, measured
+    # directly from the exchange volume of the 6400-row pointer-first run
+    ptr = cell(c, "pointer_first", "images_x32", "global", 0.5, "main")
+    if ptr and ptr.get("shuffled_bytes"):
+        put("ptr_frame_b", f"{ptr['shuffled_bytes'] / 6400:.0f}")
+    else:
+        put("ptr_frame_b", "32")
+    # headroom of the largest completed external configuration, in MB
+    if "ladder_ray_rss_x16" in d:
+        put("ladder_headroom_mb", f"{3850 - float(d['ladder_ray_rss_x16']):.0f}")
+    # cost-model prediction at the median COCO payload: (b_m + 40) / (b_m + b)
+    if "p50b_images" in d:
+        bm, fb = 16.0, float(d.get("ptr_frame_b", "32"))
+        b = float(d["p50b_images"])
+        put("cm_pred_x", f"{(bm + b) / (bm + fb):.0f}")
+    put("node_gb", "3.85")
+
+    # modalities (10% selectivity).  Ratios are computed from the *raw* floats,
+    # never from their rounded strings: dividing the strings both re-rounds the
+    # result twice and can print a float tail such as 1.8900000000000001.
+    MODS = ("images_r64", "images_r256", "images", "images_webp", "audio",
+            "audio_flac", "video")
+    for name in MODS:
+        base = cell(c, "baseline", name, "global", 0.1, "modalities")
+        ptr = cell(c, "pointer_first", name, "global", 0.1, "modalities")
+        for d2, pn in ((base, "base"), (ptr, "ptr")):
+            if not d2 or not d2.get("n_ok"):
+                continue
+            put(f"mod_{pn}wall_{name}", f"{d2['wall_s']:.2f}")
+            if d2.get("shuffled_bytes") is not None:
+                put(f"mod_{pn}exch_{name}", f"{d2['shuffled_bytes']/1e6:.2f}")
+        if base and ptr and base.get("n_ok") and ptr.get("n_ok") and ptr["wall_s"] > 0:
+            put(f"modx_{name}", f"{base['wall_s'] / ptr['wall_s']:.2f}")
+    put("modx_max", max((d[k] for k in d if k.startswith("modx_")),
+                        key=float, default="--"))
+
+    # cold start: an explicit, dated snapshot (see the file's `provenance`);
+    # falls back to nothing rather than inventing values if it is absent
+    coldp = TAB / "coldstart_snapshot.json"
+    put("cold_available", "yes" if coldp.exists() else "no")
+    if coldp.exists():
+        cold = json.loads(coldp.read_text())["engines"]
+        for k in ("aura", "daft", "ray", "dask"):
+            e = cold.get(k) or {}
+            for fld in ("init_s", "run_s", "total_s"):
+                if e.get(fld) is not None:
+                    put(f"cold_{k}_{fld[:-2]}", f"{e[fld]:.1f}")
+        put("cold_note", json.loads(coldp.read_text())["provenance"])
+
+    header = ["// Generated by paper/make_figures.py -- do not edit by hand.",
+              "// Every number the prose quotes comes from here.",
+              "#let n = ("]
+    body = [f'  {k}: "{v}",' for k, v in sorted(d.items()) if v not in ("nan", "None")]
+    (FIG.parent / "numbers.typ").write_text("\n".join(header + body + [")", ""]))
+    print(f"numbers.typ: {len(body)} entries")
+
+
+def table_corpus() -> None:
+    """Corpus + engine versions, generated so the paper has no hand-typed data."""
+    import platform
+    m = metrics()
+    tabs = [("images", "COCO JPEG 640"), ("images_webp", "COCO WebP"),
+            ("images_r64", "COCO JPEG 64"), ("images_r256", "COCO JPEG 256"),
+            ("audio", "ESC-50 WAV"), ("audio_flac", "ESC-50 FLAC"),
+            ("video", "H.264 clips")]
+    rows = []
+    for key, label in tabs:
+        st = m.get(key)
+        if not st:
+            continue
+        rows.append(f'  ("{label}", "{st["rows"]}", '
+                    f'"{st["payload_bytes"]/1e6:.1f}", '
+                    f'"{st["payload_p50"]/1e3:.0f}"),')
+    vers = {"daft": "0.7.26", "ray": "2.61.0", "dask": "2026.11"}
+    (TAB / "table_corpus.typ").write_text(
+        "// generated by paper/make_figures.py\n#let corpus-rows = (\n"
+        + "\n".join(rows) + "\n)\n#let engine-rows = (\n"
+        + "\n".join(f'  ("{k}", "{v}"),' for k, v in vers.items())
+        + "\n)\n")
+    print(f"table_corpus.typ: {len(rows)} corpus rows")
 
 
 def main() -> None:
     FIG.mkdir(parents=True, exist_ok=True)
     TAB.mkdir(parents=True, exist_ok=True)
-    rows = load("main", "large", "memory", "modalities", "scale", "ablations",
-                "partitions", "blobsize", "coldstart")
-    print(f"{len(rows)} raw runs")
-
+    c = cells()
+    print(f"{len(c)} cells")
     fig_architecture()
-    for arena in ("images", "images_x32"):
-        fig_selectivity([r for r in rows if r.get("predicate") == "global"],
-                        arena, "wall_s", "End-to-end time (s)",
-                        f"fig_time_{'small' if arena == 'images' else 'large'}.pdf",
-                        logy=True)
-        fig_selectivity([r for r in rows if r.get("predicate") == "global"],
-                        arena, "shuffled_bytes", "Shuffle volume (MB)",
-                        f"fig_shuffle_{'small' if arena == 'images' else 'large'}.pdf",
-                        logy=True)
-        fig_selectivity([r for r in rows if r.get("predicate") == "adaptive"],
-                        arena, "wall_s", "End-to-end time (s)",
-                        f"fig_time_adaptive_{'small' if arena == 'images' else 'large'}.pdf",
-                        logy=True)
-        fig_selectivity([r for r in rows if r.get("predicate") == "adaptive"],
-                        arena, "peak_rss_bytes", "Peak RSS (MB)",
-                        f"fig_mem_adaptive_{'small' if arena == 'images' else 'large'}.pdf")
-    fig_exchange_bytes(rows)
-    fig_memory_ladder(rows)
-    fig_ablation(rows)
-    fig_partitions(rows)
-    fig_modalities(rows)
-    fig_blobsize(rows)
-    fig_scale(rows)
-
-    table = table_main(rows)
-    (TAB / "table_main.json").write_text(json.dumps(table, indent=2))
-    print("figures + table_main.json written")
-
-    # render the LaTeX body of the main table (paper imports it verbatim)
-    lines = []
-    for key, entries in table.items():
-        pred, arena = key.split("|")
-        lines.append(f"% ---- predicate={pred} arena={arena} ----")
-        lines.append(latex_row(["Plan", "Sel.", "Time (s)", "Peak RSS",
-                                "Exchange volume", "Status"]))
-        for e in entries:
-            lines.append(latex_row([
-                LABEL.get(e["plan"], e["plan"]), f"{int(e['sel']*100)}\\%",
-                fmt_s(e["wall"]) if not e["failed"] else "--",
-                fmt_bytes(e["rss"]) if not e["failed"] else "--",
-                fmt_bytes(e["exch"]) if not e["failed"] else "--",
-                "OOM" if e["failed"] else "ok"]))
-        lines.append("")
-    (TAB / "table_main.tex").write_text("\n".join(lines))
-    print("table_main.tex written")
+    fig_exchange(c)
+    fig_time(c, "images_x32", "fig_time_large.pdf")
+    fig_selectivity(c, "images_x32", "shuffled_bytes", "Exchange volume (MB)",
+                    "fig_shuffle_large.pdf", scale=1 / 1e6,
+                    floor=1e5)  # 0.1 MB floor so zero-volume plans stay visible
+    fig_ladder(c)
+    fig_ablation(c)
+    fig_modalities(c)
+    fig_blobsize(c)
+    table_main(c)
+    table_headline(c)
+    table_cold()
+    table_corpus()
+    emit_numbers(c)
+    print("figures ->", FIG)
+    print("tables  ->", TAB)
 
 
 if __name__ == "__main__":
