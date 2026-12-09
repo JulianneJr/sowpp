@@ -37,8 +37,14 @@ def _pin_pdf_metadata(path: Path) -> None:
     cat = doc.pdf_catalog()
     if doc.xref_get_key(cat, "Metadata")[0] == "xref":
         doc.xref_set_key(cat, "Metadata", "null")
+    # PyMuPDF mints a random /ID on save; clear it and write our own fixed one,
+    # otherwise the trailer differs on every machine despite identical content.
     tmp = path.with_suffix(".tmp.pdf")
-    doc.save(tmp, garbage=3, deflate=True, no_new_id=True)
+    doc.save(tmp, garbage=4, deflate=True, clean=True)
+    raw = tmp.read_bytes()
+    # match both the literal-string and hex-string forms PyMuPDF may emit
+    raw = re.sub(rb"/ID\s*\[[^\]]*\]", b"/ID[(0000000000000000)(0000000000000000)]", raw)
+    tmp.write_bytes(raw)
     doc.close()
     tmp.replace(path)
 
