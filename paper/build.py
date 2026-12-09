@@ -53,7 +53,7 @@ def main() -> int:
     # the generated table lives with the results; mirror it into paper/ so the
     # document tree is self-contained for Typst
     (PAPER / "tables").mkdir(exist_ok=True)
-    for name in ("table_main.typ", "table_corpus.typ"):
+    for name in ("table_main.typ", "table_corpus.typ", "table_memfit.typ"):
         src = ROOT / "results" / "tables" / name
         if src.exists():
             (PAPER / "tables" / name).write_text(src.read_text())

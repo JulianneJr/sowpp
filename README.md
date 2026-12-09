@@ -69,7 +69,23 @@ rescalings (25x backlog, tasks-per-node from a 3.85 GB budget less a 512 MB
 reservation) are stated in the paper, and the prose interpolates them rather
 than typing them. Section 2.4 says where each rescaling stops being trustworthy.
 
-## 4. Repository map
+## 4. The three equations a reader can reuse
+
+Section 4.1 states the design as three predictions rather than a pile of
+measurements, so another team can apply them without reproducing our rig:
+
+| # | Prediction | What transfers |
+| --- | --- | --- |
+| 1 | Exchange ratio `R ≈ f / b̄` (frame size over mean payload) | No engine constant; holds for any exchange that adopts pointer frames |
+| 2 | Reducer memory `M = αV + M₀`, with α = 0.303 (R² = 0.988) for eager and 0.0009 for late | The *slope* transfers; the intercept `M₀` is this prototype's footprint |
+| 3 | Predicate invariance: if `φ(r)` depends only on columns the exchange preserves, push-down is legal and this technique buys nothing | A property of the predicate, not a heuristic |
+
+`paper/tables/table_memfit.typ` is the measured-vs-fit residual table (Table 5),
+so a reader can disagree with the fit before trusting the conclusions. Section 4.2
+separates what a retrofit must change (two primitives) from what it must not
+(scheduler, wire protocol, fault tolerance, query language).
+
+## 5. Repository map
 
 | Path | What it is |
 | --- | --- |
@@ -83,7 +99,7 @@ than typing them. Section 2.4 says where each rescaling stops being trustworthy.
 | `bench/analyze.py`, `paper/make_figures.py` | Aggregation → tables and figures |
 | `bench/tests/` | Lifetime-rule unit tests and cross-engine correctness oracle |
 
-## 5. Plans under test
+## 6. Plans under test
 
 | Plan | Exchange carries | Materialises |
 | --- | --- | --- |
@@ -95,7 +111,7 @@ than typing them. Section 2.4 says where each rescaling stops being trustworthy.
 | `ray-postfilter` / `ray-prefilter` | blocks | after / before the exchange |
 | `dask` | partitions | after the shuffle |
 
-## 6. Data and honesty notes
+## 7. Data and honesty notes
 
 * All payloads are **real** files from COCO-2017 val (via `lightly-ai/coco128_yolo`),
   ESC-50 and public demo clips. Row-replayed tables (`images_x8/16/32`) scale the
@@ -107,11 +123,16 @@ than typing them. Section 2.4 says where each rescaling stops being trustworthy.
   counter never matched in our parser and came back zero, and Daft has none at
   all, so the paper never compares exchange volume across all four engines; Ray
   and Daft are drawn absent rather than at zero.
+* **Field-name trap.** `cells.json` stores peak proportional set size under the
+  key `peak_rss_bytes`. The sampler reads `/proc/*/smaps_rollup` and only falls
+  back to RSS if that file is unreadable (never observed on the ladder runs).
+  Reproduce memory figures from `peak_rss_bytes`; `tree_rss_peak_bytes` is the
+  raw-RSS cross-check and is larger because shared pages are double-counted.
 * `results/raw/` is git-ignored. The aggregates in `results/tables/cells.json`
   and `runs.csv` are committed and are what every number in the paper derives
   from, so the PDF rebuilds without re-running the sweep.
 
-## 7. Licence / provenance
+## 8. Licence / provenance
 
 Prototype and harness: this repository.  Datasets retain their original licences
 (COCO, ESC-50, PyTorch Vision / MMAction2 demo assets).
