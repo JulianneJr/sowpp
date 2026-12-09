@@ -38,9 +38,11 @@ selection rates from 10% to 100%, two predicate classes (pushable and
 partition-adaptive), and a memory-pressure ladder up to
 #v("mb_images_x32") MB of payload on a #v("node_gb") GB node.
 
-Pointer-first shuffle cuts exchange volume by
+Against an engine that ships the payload column, pointer-first shuffle cuts
+exchange volume by
 #x("baseexch_global_images_x32_05", "ptrexch_global_images_x32_05")#sym.times at
-#v("mb_images_x32") MB of payload and holds peak memory at #v("ladder_ptr_rss_x32") MB while the
+#v("mb_images_x32") MB of payload, and holds peak memory at
+#v("ladder_ptr_rss_x32") MB while the
 baseline grows to #v("ladder_base_rss_x32") MB. It is the only configuration that
 completes the whole ladder: Daft and Ray Data produce no result at
 #v("mb_images_x32") MB of payload, having last completed at
@@ -55,6 +57,18 @@ own push-down plan still moves #v("pushexch_global_images_x32_05") MB and holds
 and holds #v("ptrrss_global_images_x32_05") MB. The contribution is therefore
 narrower than "faster shuffles" and wider than "only non-pushable predicates",
 and we delimit it precisely.
+
+The most important delimitation is a baseline a reviewer will ask for. Standard
+*column pruning* reaches the same result more cheaply whenever a planner can drop
+the payload column: measured on the same arena it matches pointer-first to within
+noise (#v("a3_images_x32_adaptive_05_exch_mb") MB of exchange,
+#v("a3_images_x32_adaptive_05_wall") s against
+#v("a3_images_x32_adaptive_05_ptr_wall") s). We report that first, not last.
+Pointer-first is what recovers the same exchange volume in the cases pruning
+cannot reach: payloads stored inline in the row, payloads consumed by more than
+one operator (a pruned projection re-reads; a pointer keeps the bytes live and
+releases them deterministically), and any shuffle that must answer who owns a
+payload after its producer is gone.
 
 In the units a team plans in: the curation backlog drops from
 #v("sc_backlog_base_s_10") s to #v("sc_backlog_ptr_s_10") s, and the same node

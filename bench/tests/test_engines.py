@@ -75,7 +75,7 @@ def main() -> int:
     args = ap.parse_args()
 
     rows = {}
-    for mode in ("baseline", "pointer_first"):
+    for mode in ("baseline", "pointer_first", "projection_prune"):
         res = run_engine("aura", {**AURA, "mode": mode})
         rows[f"aura-{mode}"] = (res["rows_out"], res["checksum"])
         print(f"PASS aura/{mode}: rows={res['rows_out']} checksum={res['checksum']}")

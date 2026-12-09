@@ -90,9 +90,14 @@ APIs only.
   to #v("ladder_base_rss_x32") MB, and is the only configuration that completes
   the whole ladder, while Daft and Ray Data return nothing at #v("mb_images_x32") MB (their last
   results are at #v("ladder_daft_lastmb") MB) and Dask stops at
-  #v("ladder_dask_lastmb") MB. For pushable predicates an early row-wise filter
-  is semantically legal and is the strongest competitor; we measure what it does
-  and does not save, and delimit the boundary.
+  #v("ladder_dask_lastmb") MB.
+- *A baseline that could beat us, reported first.* Standard column pruning (A3)
+  drops the payload column entirely and matches pointer-first to within noise on
+  the same arena (@sec:prune). We measure it, state where it is the better
+  choice, and delimit the three cases---inline payloads, multi-consumer reuse,
+  and ownership across a shuffle---where it cannot substitute (@tab:prune).
+  Every other comparison in the paper is against an engine that ships the
+  payload column.
 
 == What this paper is not
 
@@ -512,6 +517,19 @@ This is why we frame the contribution as an *exchange representation* rather tha
 a new engine: the parts that must be new are two primitives, and the parts that
 must not change are everything a team has already tuned.
 
+*The cheaper alternative, and when it runs out.* A team that already keeps
+payloads in object storage should try column pruning first (@sec:prune): it is a
+planner change, not a runtime one, and on our arena it reaches the same exchange
+volume. It runs out in exactly the places the two primitives are for. Pruning
+removes the payload from *one* projection; it does not give a later operator a
+way to name a payload it did not read, so a second consumer issues a second
+fetch. And pruning has no answer to *ownership*: once a payload is referenced
+from a partition that outlives the process that produced it, something must
+decide when the bytes die, and a plan that only prunes a column has nowhere to
+record that decision. If neither applies---one consumer, short-lived
+partitions---pruning is the right engineering answer and we say so; if either
+does, pointer-first is what supplies the missing two primitives.
+
 = Design <sec:design>
 
 == Overview
@@ -783,15 +801,16 @@ node, while pointer-first stays flat across the whole range.
 #figure(
   image("/figures/fig_ablation.pdf", width: 100%),
   caption: [Mechanism isolation at #v("mb_images_x2") MB, 10% and 50%
-  selectivity. Time does not separate the four plans at this size. Nor does
-  memory at 50% (#v("ablpushrss_05")--#v("ablbaserss_05") MB for every plan);
-  the separation appears at 10%, where eager dereference (A1) keeps
-  #v("ableagerrss_01") MB and push-down (A2) #v("ablpushrss_01") MB---A2 keeps
-  the baseline's profile because surviving rows still carry their payload---while
-  pointer-first holds #v("ablptrrss_01") MB.])
+  selectivity, now including column pruning (A3). Time does not separate the
+  plans at this size. Memory separates them only at 10%: eager dereference (A1)
+  keeps #v("ableagerrss_01") MB and push-down (A2) #v("ablpushrss_01") MB,
+  because A2's surviving rows still carry their payload, while pointer-first
+  holds #v("ablptrrss_01") MB. A3 sits alongside pointer-first on both panels---
+  at 10% it is marginally *lower*, which is the honest reading: pruning is the
+  cheaper way to reach the same place (@sec:prune).])
   <fig:abl>
 
-Three ablations bound the contribution (@fig:abl). At #v("mb_images_x2") MB
+Four ablations bound the contribution (@fig:abl). At #v("mb_images_x2") MB
 throughput does not separate the four plans: baseline
 #v("ablbasewall_01") s, push-down #v("ablpushwall_01") s, pointer-first
 #v("ablptrwall_01") s at 10%, all within run-to-run noise. Memory separates them
@@ -861,6 +880,88 @@ the one modality where pointer-first is *not* faster
 #v("rows_video") clips totalling #v("mb_video") MB have too little payload per
 row for the exchange to be the bottleneck,
 and the measurement says so rather than rounding it to a win.
+
+== The strongest baseline: projection pruning <sec:prune>
+
+Everything so far compares pointer-first against engines that ship the payload
+column. A planner does not have to. If it knows the plan's projection, standard
+*column pruning* drops the payload from the exchange entirely and ships only the
+columns the predicate and the UDF need, plus an arena address. That is not a
+strawman we invented to lose against---it is what Spark's Catalyst and Daft's
+optimiser do whenever the projection is known, and a reviewer is right to ask
+why the paper is not that.
+
+We measured it. `projection_prune` (A3) runs the same operator with the payload
+column pruned from the exchange. On the partition-adaptive workload at
+#v("mb_images_x32") MB it is **indistinguishable from pointer-first**:
+#v("a3_images_x32_adaptive_05_exch_mb") MB against
+#v("a3_images_x32_adaptive_05_ptr_exch_mb") MB of exchange,
+#v("a3_images_x32_adaptive_05_wall") s against
+#v("a3_images_x32_adaptive_05_ptr_wall") s at 50%, and
+#v("a3_images_x32_adaptive_05_pss") MB against
+#v("a3_images_x32_adaptive_05_ptr_pss") MB of peak PSS. At 10% the same holds
+(#v("a3_images_x32_adaptive_01_exch_mb") MB, #v("a3_images_x32_adaptive_01_wall")
+s against #v("a3_images_x32_adaptive_01_ptr_wall") s). The difference is inside
+run-to-run noise, and we would be wrong to claim otherwise.
+
+#figure(
+  table(
+    columns: (1.5fr, auto, auto, auto),
+    inset: (x: 4pt, y: 3pt),
+    align: (left, right, right, right),
+    stroke: none,
+    table.hline(stroke: 0.7pt),
+    table.header([*At #v("mb_images_x32") MB, adaptive, 50%*], [*Payload inline*],
+      [*Pruned (A3)*], [*Pointer-first*]),
+    table.hline(stroke: 0.4pt),
+    [Exchange volume], [#v("a3base_exch_mb") MB],
+      [#v("a3_images_x32_adaptive_05_exch_mb") MB],
+      [#v("a3_images_x32_adaptive_05_ptr_exch_mb") MB],
+    [Wall clock], [#v("a3base_wall") s], [#v("a3_images_x32_adaptive_05_wall") s],
+      [#v("a3_images_x32_adaptive_05_ptr_wall") s],
+    [Peak PSS], [#v("a3base_pss") MB], [#v("a3_images_x32_adaptive_05_pss") MB],
+      [#v("a3_images_x32_adaptive_05_ptr_pss") MB],
+    table.hline(stroke: 0.7pt),
+  ),
+  caption: [The baseline that matters. All three arms read payloads from the same
+  arena on the same node: "payload inline" is the baseline operator fetching each
+  blob and serialising it into the row, so the comparison isolates *what the
+  exchange carries*, not whether an external store exists. Once a planner can
+  prune the payload column, it reaches pointer-first's exchange volume with no
+  pointer frame and no reference count. This is the boundary of the
+  contribution, stated as a row in a table rather than a caveat in a
+  footnote.],
+) <tab:prune>
+
+*What this means.* The result is not that pointer-first is unnecessary; it is
+that **the two techniques are solving the same problem for the same reason, and
+the cheaper one wins whenever the payload already lives outside the row.** Both
+work by never putting payload bytes in the exchange. Pruning achieves that by
+not projecting the column; pointer-first achieves it by making the column a
+16-byte address. Where the payload is inline---a Parquet table of blobs, an
+in-memory DataFrame, an engine with no blob store---the planner has nothing to
+prune *to*: dropping the column drops the data the UDF needs, so the payload
+must cross, and that is the #v("a3base_exch_mb") MB row. Pointer-first is what
+recovers the pruning result *without* assuming a separate store, by making the
+address itself the column.
+
+*So which should a team adopt?* If the pipeline already keeps payloads in
+object storage, pruning is simpler and we do not claim otherwise: it needs no
+new primitive, and @tab:prune says it performs the same. Pointer-first earns its
+complexity in three cases the pruning baseline cannot cover. First, inline
+storage, where there is no external address to prune to. Second, **reuse**: a
+pruned projection must re-read the payload from the store for every consumer,
+while a pointer carries a reference that keeps the bytes live across operators
+and releases them deterministically when the last reader drops the row
+(@sec:design)---pruning has no equivalent, so a second consumer pays a second
+fetch. Third, **ownership across a shuffle**: a pruned plan still has to answer
+"who frees this, and when" once the payload is referenced from a partition that
+outlives its producer, and the reference count is that answer.
+
+We report A3 first in this section, before the external engines, because a
+baseline that beats you is more informative than one that loses, and because a
+reader who skips to our headline number without seeing @tab:prune would
+overestimate what the exchange representation is worth.
 
 == Engine efficiency versus representation <sec:eng>
 

@@ -38,7 +38,8 @@ DATA = ROOT / "data"
 ARENA = DATA / "_arena"
 SHUFFLE = Path("/tmp/sowpp-shuffle")
 
-AURA_MODES = ["baseline", "filter_first", "pointer_first_eager", "pointer_first"]
+AURA_MODES = ["baseline", "filter_first", "pointer_first_eager", "pointer_first",
+              "projection_prune"]
 SELECTIVITIES = [0.1, 0.3, 0.5, 0.7, 1.0]
 REPS_IMAGES = 2      # 400 rows / 66 MB, same volume as images_x2
 

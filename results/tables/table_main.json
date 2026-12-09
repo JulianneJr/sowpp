@@ -46,6 +46,28 @@
  {
   "predicate": "global",
   "workload": "images_x2",
+  "plan": "projection_prune",
+  "sel": 0.1,
+  "n": 1,
+  "n_ok": 1,
+  "wall": 0.4425560290000021,
+  "rss": 435138560,
+  "exch": 25600
+ },
+ {
+  "predicate": "global",
+  "workload": "images_x2",
+  "plan": "projection_prune",
+  "sel": 0.5,
+  "n": 1,
+  "n_ok": 1,
+  "wall": 1.550296114000048,
+  "rss": 433404928,
+  "exch": 25600
+ },
+ {
+  "predicate": "global",
+  "workload": "images_x2",
   "plan": "pointer_first_eager",
   "sel": 0.1,
   "n": 2,
@@ -288,6 +310,28 @@
  {
   "predicate": "adaptive",
   "workload": "images_x2",
+  "plan": "projection_prune",
+  "sel": 0.1,
+  "n": 1,
+  "n_ok": 1,
+  "wall": 0.5154967849999821,
+  "rss": 424131584,
+  "exch": 25600
+ },
+ {
+  "predicate": "adaptive",
+  "workload": "images_x2",
+  "plan": "projection_prune",
+  "sel": 0.5,
+  "n": 1,
+  "n_ok": 1,
+  "wall": 1.8126802939999607,
+  "rss": 442735616,
+  "exch": 25600
+ },
+ {
+  "predicate": "adaptive",
+  "workload": "images_x2",
   "plan": "pointer_first_eager",
   "sel": 0.1,
   "n": 2,
@@ -449,5 +493,60 @@
   "wall": 0.556629566999618,
   "rss": 165496832.0,
   "exch": 105907950.0
+ },
+ {
+  "predicate": "adaptive",
+  "workload": "images_x32",
+  "plan": "filter_first",
+  "sel": 0.5,
+  "n": 1,
+  "n_ok": 1,
+  "wall": 7.90982184500001,
+  "rss": 328993792,
+  "exch": 530389880
+ },
+ {
+  "predicate": "adaptive",
+  "workload": "images_x32",
+  "plan": "projection_prune",
+  "sel": 0.1,
+  "n": 3,
+  "n_ok": 3,
+  "wall": 3.533325069000057,
+  "rss": 134659072,
+  "exch": 204800
+ },
+ {
+  "predicate": "adaptive",
+  "workload": "images_x32",
+  "plan": "projection_prune",
+  "sel": 0.5,
+  "n": 3,
+  "n_ok": 3,
+  "wall": 13.132177898000009,
+  "rss": 208845824,
+  "exch": 204800
+ },
+ {
+  "predicate": "adaptive",
+  "workload": "images_x32",
+  "plan": "pointer_first",
+  "sel": 0.1,
+  "n": 1,
+  "n_ok": 1,
+  "wall": 3.533325069000057,
+  "rss": 134659072,
+  "exch": 204800
+ },
+ {
+  "predicate": "adaptive",
+  "workload": "images_x32",
+  "plan": "pointer_first",
+  "sel": 0.5,
+  "n": 1,
+  "n_ok": 1,
+  "wall": 13.132177898000009,
+  "rss": 208845824,
+  "exch": 204800
  }
 ]

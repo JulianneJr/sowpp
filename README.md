@@ -85,6 +85,22 @@ so a reader can disagree with the fit before trusting the conclusions. Section 4
 separates what a retrofit must change (two primitives) from what it must not
 (scheduler, wire protocol, fault tolerance, query language).
 
+## 4b. The baseline that can beat us
+
+`projection_prune` (A3) is standard column pruning: the planner drops the payload
+column from the exchange and ships only the predicate columns plus the arena
+address. On the partition-adaptive workload at 1060 MB it is statistically
+indistinguishable from pointer-first (0.205 MB of exchange both, 13.79 s vs
+13.13 s, 209 MB vs 209 MB). The paper reports this first, in Section 6.6, before
+any external engine, because a baseline that matches you is more informative than
+one that loses.
+
+What pointer-first adds is what pruning cannot express: payloads stored inline in
+the row (nothing to prune to), multi-consumer reuse (a pruned projection re-reads;
+a pointer keeps the bytes live and releases them once), and ownership across a
+shuffle. If none of those apply, adopt pruning — it is a planner change, not a
+runtime one.
+
 ## 5. Repository map
 
 | Path | What it is |
@@ -106,6 +122,7 @@ separates what a retrofit must change (two primitives) from what it must not
 | `baseline` | full payload rows | whole partition, then filters |
 | `filter_first` | surviving payload rows | whole partition (ablation: push-down) |
 | `pointer_first_eager` | 32-byte frames | everything on arrival (ablation A1) |
+| `projection_prune` | metadata only, no payload column (A3) | survivors, via the arena address |
 | `pointer_first` | 32-byte frames | only survivors, one morsel at a time |
 | `daft-pushdown` / `daft-opaque` | payload rows | Daft's optimiser / post-shuffle |
 | `ray-postfilter` / `ray-prefilter` | blocks | after / before the exchange |

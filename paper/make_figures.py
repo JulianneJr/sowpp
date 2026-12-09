@@ -62,7 +62,7 @@ C = {
     "pointer_first_eager": "#CC79A7", "filter_first": "#009E73",
     "daft-pushdown": "#4B3B9C", "daft-opaque": "#56B4E9",
     "ray-postfilter": "#E69F00", "ray-prefilter": "#B79F00",
-    "dask": "#7F7F7F",
+    "dask": "#7F7F7F", "projection_prune": "#8C6D31",
 }
 LABEL = {
     "baseline": "Aura baseline",
@@ -74,17 +74,21 @@ LABEL = {
     "ray-postfilter": "Ray post-shuffle",
     "ray-prefilter": "Ray pre-filter",
     "dask": "Dask",
+    "projection_prune": "Aura column-prune (A3)",
 }
 SHORTNAME = {
     "baseline": "Aura base", "pointer_first": "Aura ptr", "filter_first": "Aura A2",
+    "projection_prune": "Aura A3",
     "pointer_first_eager": "Aura A1", "daft-pushdown": "Daft push",
     "daft-opaque": "Daft post", "ray-postfilter": "Ray post",
     "ray-prefilter": "Ray pre", "dask": "Dask",
 }
 MARK = {"baseline": "o", "pointer_first": "D", "pointer_first_eager": "s",
+        "projection_prune": "^",
         "filter_first": "^", "daft-pushdown": "v", "daft-opaque": "P",
         "ray-postfilter": "X", "ray-prefilter": "*", "dask": "h"}
 STYLE = {"baseline": "-", "pointer_first": "-", "pointer_first_eager": "--",
+         "projection_prune": "-.",
          "filter_first": "--", "daft-pushdown": "-.", "daft-opaque": ":",
          "ray-postfilter": "-", "ray-prefilter": "--", "dask": "-."}
 
@@ -299,7 +303,8 @@ def fig_ablation(c: dict) -> None:
     and read as missing data; the point of the panel is the pairing between time
     and memory, so both use linear axes.
     """
-    plans = ["baseline", "filter_first", "pointer_first_eager", "pointer_first"]
+    plans = ["baseline", "filter_first", "projection_prune",
+             "pointer_first_eager", "pointer_first"]
     fig, axes = plt.subplots(2, 1, figsize=(3.35, 3.3), sharex=True)
     for ax, (field, ylabel, scale, top) in zip(
             axes, (("wall_s", "End-to-end time (s)", 1.0, 0.95),
@@ -308,7 +313,8 @@ def fig_ablation(c: dict) -> None:
         for i, plan in enumerate(plans):
             ys = [v(c, plan, "images", field, "global", s, "ablations") / scale
                   for s in (0.1, 0.5)]
-            ax.bar(xs + (i - 1.5) * width, ys, width * 0.9, color=C[plan],
+            ax.bar(xs + (i - (len(plans) - 1) / 2) * (1.0 / len(plans) * 1.15),
+                   ys, (1.0 / len(plans)) * 1.0, color=C[plan],
                    label=LABEL[plan], edgecolor="white", linewidth=0.35)
         ax.set_xticks(xs)
         ax.set_xticklabels(["10%", "50%"])
@@ -494,7 +500,8 @@ def table_main(c: dict) -> None:
     Emitted as Typst source (not LaTeX): the paper is built with Typst, so a
     .tex table would be dead weight and could drift from the numbers.
     """
-    plans = ["baseline", "filter_first", "pointer_first_eager", "pointer_first",
+    plans = ["baseline", "filter_first", "projection_prune",
+             "pointer_first_eager", "pointer_first",
              "daft-pushdown", "daft-opaque", "ray-postfilter", "ray-prefilter",
              "dask"]
     rows_json, cells_typ = [], []
@@ -506,7 +513,8 @@ def table_main(c: dict) -> None:
                 for sel in (0.1, 0.5):
                     d = (cell(c, plan, wl, pred, sel, group)
                          or cell(c, plan, wl, pred, sel, "main")
-                         or cell(c, plan, wl, pred, sel, "memory"))
+                         or cell(c, plan, wl, pred, sel, "memory")
+                         or cell(c, plan, wl, pred, sel, "a3"))
                     if not d:
                         continue
                     rows_json.append({"predicate": pred, "workload": wl,
@@ -803,6 +811,30 @@ def emit_numbers(c: dict) -> None:
         # concurrent tasks of this shape that fit in the node, reserving 512 MB
         put(f"sc_{pn}_slots", f"{(3850 - 512) / (d2['peak_rss_bytes']/1e6):.1f}")
     put("sc_node_reserve_mb", "512")
+    # Projection pruning (A3): the standard planner move, and the honest peer of
+    # pointer-first.  Measured on the same arena, same predicate, same machine.
+    _b32 = cell(c, "baseline", "images_x32", "adaptive", 0.5)
+    if _b32:
+        put("a3base_exch_mb", f"{_b32['shuffled_bytes']/1e6:.0f}")
+        put("a3base_wall", f"{_b32['wall_s']:.2f}")
+        put("a3base_pss", f"{_b32['peak_rss_bytes']/1e6:.0f}")
+    for _grp in ("a3", "main", "ablations"):
+        for _wl, _pred, _sel in (("images_x32", "adaptive", 0.5),
+                                 ("images_x32", "adaptive", 0.1),
+                                 ("images", "global", 0.1),
+                                 ("images", "global", 0.5)):
+                _pp = cell(c, "projection_prune", _wl, _pred, _sel, _grp)
+                _pt = cell(c, "pointer_first", _wl, _pred, _sel, _grp)
+                if not (_pp and _pt):
+                    continue
+                _tag = f"{_wl}_{_pred}_{str(_sel).replace('.', '')}"
+                put(f"a3_{_tag}_exch_mb", f"{_pp['shuffled_bytes']/1e6:.3f}")
+                put(f"a3_{_tag}_wall", f"{_pp['wall_s']:.2f}")
+                put(f"a3_{_tag}_pss", f"{_pp['peak_rss_bytes']/1e6:.0f}")
+                put(f"a3_{_tag}_ptr_exch_mb", f"{_pt['shuffled_bytes']/1e6:.3f}")
+                put(f"a3_{_tag}_ptr_wall", f"{_pt['wall_s']:.2f}")
+                put(f"a3_{_tag}_ptr_pss", f"{_pt['peak_rss_bytes']/1e6:.0f}")
+
     # Memory model: least-squares fit of peak PSS against payload volume over
     # the ladder. The slope is the number that transfers to another cluster --
     # the intercept is this prototype's own footprint and does not.

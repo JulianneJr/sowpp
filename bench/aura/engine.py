@@ -25,6 +25,17 @@ exchange and in *when* payloads are materialised:
     pushable, and it is the correct comparison baseline for the *pushable*
     workload.
 
+``projection_prune`` (ablation A3: column pruning)
+    The reducer needs the predicate columns and the payload *reference*, not
+    the payload.  A planner that knows the schema can therefore drop the
+    payload from the exchange entirely and ship ``(id, part, score)`` plus the
+    arena address, dereferencing survivors exactly as pointer-first does.
+    This is standard projection pruning (SIGMOD/VLDB plans apply it whenever
+    the projection is known) and it is the **strongest legitimate baseline for
+    a pushable predicate**: it beats ``filter_first`` on bytes, because it
+    discards the payload of dropped rows *and* the bytes of the payload column
+    for survivors that are never dereferenced by the UDF.
+
 ``pointer_first_eager`` (ablation A1: eager dereference)
     Rows carry a 28-byte pointer tuple through the exchange, but the reduce
     task dereferences every pointer before filtering.  Isolates the value of
@@ -309,6 +320,9 @@ class Pipeline:
         self.workdir.mkdir(parents=True, exist_ok=True)
         part_paths = [self.workdir / f"p{p}.bin" for p in range(spec.partitions)]
         pointer_mode = spec.mode in ("pointer_first", "pointer_first_eager")
+        # A3: column pruning -- the payload column never enters the exchange,
+        # but (unlike pointer_first) it is not *counted as moved* either.
+        prune_mode = spec.mode == "projection_prune"
 
         # ---------------- map + exchange write (streaming, morsel at a time) --
         with self.timer("scan"), self.timer("map"), self.timer("shuffle_write"):
@@ -338,7 +352,15 @@ class Pipeline:
                         logical = int(src_rid[j])
                         pid = int(src_keys[j])
                         ref = self.src.ref(i)
-                        if pointer_mode:
+                        if prune_mode:
+                            # the planner pruned the payload column: the row
+                            # still carries its address, but no payload bytes
+                            # are serialised into the partition file
+                            self.store.pin(ref)
+                            files[pid].write(FRAME_PREFIX.pack(PTR_FRAME.size) +
+                                             PTR_FRAME.pack(logical, pid, i, ref.offset,
+                                                            ref.length, float(src_scores[j])))
+                        elif pointer_mode:
                             self.store.pin(ref)       # the pointer owns a reference
                             files[pid].write(FRAME_PREFIX.pack(PTR_FRAME.size) +
                                              PTR_FRAME.pack(logical, pid, i, ref.offset,
@@ -365,14 +387,15 @@ class Pipeline:
                 t0 = time.perf_counter()
                 blob = part_paths[pid].read_bytes()
                 self.timer.t["shuffle_read"] += time.perf_counter() - t0
-                ids, slots, offs, lens, scores = self._decode(blob, pointer_mode)
+                ids, slots, offs, lens, scores = self._decode(
+                    blob, pointer_mode or prune_mode)
                 t0 = time.perf_counter()
                 keep = self._keep(ids, scores)
                 self.timer.t["filter"] += time.perf_counter() - t0
                 n_kept = int(keep.sum())
                 rows_out += n_kept
 
-                if pointer_mode:
+                if pointer_mode or prune_mode:
                     # refcount: dropped rows release their payload immediately
                     t0 = time.perf_counter()
                     for i in slots[~keep]:
