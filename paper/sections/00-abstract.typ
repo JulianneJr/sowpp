@@ -9,16 +9,22 @@
   str(calc.round(r / mag) * mag)
 } else { "--" }
 
-Multimodal data lakes store images, audio and video as opaque binary payloads one
-to three orders of magnitude larger than the metadata describing them. When such
-a table flows through a _shuffle_---a hash repartition, or a reducer that needs a
-partition-local statistic---general-purpose engines move the payload column
-itself. Worse, block-granular engines materialise every block that arrives at a
-reducer before the predicate is evaluated, so under a selective filter the engine
-pays disk, network and memory for bytes it is about to discard. We observe that
-the redundancy is structural rather than incidental: none of the engines we study
-exposes a value-level handle to a payload that can travel through an exchange, so
-"move the pointer, filter, then fetch" is not expressible in their public APIs.
+A curation job scans 50k audio clips for loudness and keeps a tenth of them. The
+test reads a few hundred samples per clip; the engine nevertheless writes and
+re-reads every one of the #v("p50kb_audio") KB, because the payload is a column of
+the rows being repartitioned. A moderation pipeline keeping the top decile of each
+_shard_ cannot filter any earlier, because the threshold does not exist until the
+rows have been routed. A nightly job over #v("mb_images_x32") MB of images does
+not finish at all on a #v("node_gb") GB node in any general-purpose engine we
+tested.
+
+These are the same defect. Multimodal payloads are one to three orders of
+magnitude larger than the metadata describing them, and a shuffle serialises
+whatever the child produced: under a selective filter the engine pays disk,
+network and memory for bytes it is about to discard. The redundancy is structural
+rather than incidental---none of the engines we study exposes a value-level handle
+to a payload that can travel through an exchange, so "move the pointer, filter,
+then fetch" is not expressible in their public APIs.
 
 This paper presents _pointer-first shuffle_, a shuffle representation in which the
 exchange carries a pointer frame per row and the reducer evaluates the predicate
@@ -49,3 +55,9 @@ own push-down plan still moves #v("pushexch_global_images_x32_05") MB and holds
 and holds #v("ptrrss_global_images_x32_05") MB. The contribution is therefore
 narrower than "faster shuffles" and wider than "only non-pushable predicates",
 and we delimit it precisely.
+
+In the units a team plans in: the curation backlog drops from
+#v("sc_backlog_base_s_10") s to #v("sc_backlog_ptr_s_10") s, and the same node
+holds #v("sc_imgptr_slots") concurrent #v("mb_images_x32") MB tasks instead of
+#v("sc_imgbase_slots")---#v("sc_imgptr_thr")#sym.times the throughput without new
+hardware.

@@ -183,7 +183,7 @@ def fig_selectivity(c: dict, wl: str, field: str, ylabel: str, fname: str,
                     group: str = "main", floor: float | None = None) -> None:
     plans = plans or [p for p in C if any(
         cell(c, p, wl, pred, s, group) for s in SELS)]
-    fig, ax = plt.subplots(figsize=(3.35, 2.15))
+    fig, ax = plt.subplots(figsize=(3.35, 2.15 if logy else 2.45))
     for plan in plans:
         xs, ys = [], []
         for s in SELS:
@@ -202,7 +202,13 @@ def fig_selectivity(c: dict, wl: str, field: str, ylabel: str, fname: str,
         ax.set_yscale("log")
         ax.yaxis.set_minor_formatter(FuncFormatter(lambda v, p: ""))
     ax.grid(True, axis="y", which="major")
-    ax.legend(loc="best", handlelength=1.5, borderaxespad=0.15, ncol=1)
+    if logy:
+        ax.legend(loc="best", handlelength=1.5, borderaxespad=0.15, ncol=1)
+    else:
+        # linear axis: the plot area is the data, so the legend goes underneath
+        ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.28),
+                  handlelength=1.4, borderaxespad=0.0, ncol=3, fontsize=5.8,
+                  columnspacing=0.9, frameon=False)
     save(fig, fname)
 
 
@@ -316,6 +322,52 @@ def fig_ablation(c: dict) -> None:
                    columnspacing=0.8, borderaxespad=0.0)
     fig.tight_layout(pad=0.3)
     save(fig, "fig_ablation.pdf")
+
+
+def fig_scenario(c: dict) -> None:
+    """The engineering view: capacity and latency, not abstract megabytes.
+
+    Left panel: how many concurrent tasks a #v("node_gb") GB node holds (usable
+    memory over measured peak PSS).  Right panel: relative throughput, i.e.
+    concurrency credited by task time, normalised to the baseline.  Absolute
+    tasks-per-hour is deliberately *not* plotted: at 13 s per task it lands in the
+    thousands and reads as a measurement error.
+    """
+    plans = ["baseline", "filter_first", "pointer_first"]
+    names = {"baseline": "Base", "filter_first": "Push A2",
+             "pointer_first": "Ptr-first"}
+    cols = {"baseline": C["baseline"], "filter_first": C["filter_first"],
+            "pointer_first": C["pointer_first"]}
+    slots, wall = [], []
+    for p_ in plans:
+        d = (cell(c, p_, "images_x32", "global", 0.5, "main")
+             or cell(c, p_, "images_x32", "global", 0.5, "memory"))
+        slots.append((3850 - 512) / (d["peak_rss_bytes"] / 1e6) if d else np.nan)
+        wall.append(d["wall_s"] if d else np.nan)
+    base_thr = slots[0] / wall[0]
+    thr = [s_ / w / base_thr for s_, w in zip(slots, wall)]
+
+    fig, axes = plt.subplots(1, 2, figsize=(3.35, 2.05))
+    xs = np.arange(len(plans))
+    for ax, vals, ylab, fmt in (
+            (axes[0], slots, "Tasks / node", "{:.1f}"),
+            (axes[1], thr, "Throughput vs base", "{:.1f}\u00d7")):
+        ax.bar(xs, vals, 0.6, color=[cols[p] for p in plans],
+               edgecolor="white", linewidth=0.4)
+        for i, v_ in enumerate(vals):
+            ax.text(i, v_ + max(vals) * 0.045, fmt.format(v_), ha="center",
+                    fontsize=6.5)
+        ax.set_xticks(xs)
+        ax.set_xticklabels([names[p] for p in plans], fontsize=5.7,
+                           rotation=0, ha="center")
+        ax.set_ylabel(ylab, fontsize=6.8)
+        ax.set_ylim(0, max(vals) * 1.38)
+        ax.grid(True, axis="y")
+        ax.tick_params(axis="x", length=0, pad=1.5)
+    axes[1].axhline(1.0, color="0.45", linestyle=":", linewidth=0.7)
+    fig.subplots_adjust(left=0.115, right=0.985, top=0.965, bottom=0.235,
+                        wspace=0.34)
+    save(fig, "fig_scenario.pdf")
 
 
 def fig_modalities(c: dict) -> None:
@@ -690,6 +742,10 @@ def emit_numbers(c: dict) -> None:
         b = float(d["p50b_images"])
         put("cm_pred_x", f"{(bm + b) / (bm + fb):.0f}")
     put("node_gb", "3.85")
+    # payload-volume span the ladder covers (33 MB .. 1060 MB), as a ratio
+    if d.get("mb_images") and d.get("mb_images_x32"):
+        put("ladder_span",
+            f"{float(d['mb_images_x32']) / float(d['mb_images']):.0f}")
 
     # modalities (10% selectivity).  Ratios are computed from the *raw* floats,
     # never from their rounded strings: dividing the strings both re-rounds the
@@ -709,6 +765,63 @@ def emit_numbers(c: dict) -> None:
             put(f"modx_{name}", f"{base['wall_s'] / ptr['wall_s']:.2f}")
     put("modx_max", max((d[k] for k in d if k.startswith("modx_")),
                         key=float, default="--"))
+
+    # --- scenario keys: the units an engineering reader budgets in ----------- #
+    # One arena is one measured workload.  These keys rescale a measurement into
+    # the quantities a team plans around (per-1k-rows time, MB per 1k rows, the
+    # wall clock of a 50k-file backlog, how many concurrent tasks fit in a node).
+    # Every value is arithmetic on a measured cell; no new experiment is implied.
+    for sel, tag in (("0.1", "10"), ("0.5", "50")):
+        b = c.get(f"modalities|baseline|audio|global|{sel}")
+        a = c.get(f"modalities|pointer_first|audio|global|{sel}")
+        if not (b and a and b.get("n_ok") and a.get("n_ok")):
+            continue
+        put(f"sc_audio_base_s_{tag}", f"{b['wall_s']:.2f}")
+        put(f"sc_audio_ptr_s_{tag}", f"{a['wall_s']:.2f}")
+        put(f"sc_audio_base_pss_{tag}", f"{b['peak_rss_bytes']/1e6:.0f}")
+        put(f"sc_audio_ptr_pss_{tag}", f"{a['peak_rss_bytes']/1e6:.0f}")
+        put(f"sc_audio_base_mb_{tag}", f"{b['shuffled_bytes']/1e6:.0f}")
+        put(f"sc_audio_ptr_kb_{tag}", f"{a['shuffled_bytes']/1e3:.0f}")
+        put(f"sc_audio_base_mb1k_{tag}", f"{b['shuffled_bytes']/1e6 * 0.5:.0f}")
+        put(f"sc_audio_ptr_kb1k_{tag}", f"{a['shuffled_bytes']/1e3 * 0.5:.1f}")
+        put(f"sc_audio_base_s1k_{tag}", f"{b['wall_s'] * 0.5:.2f}")
+        put(f"sc_audio_ptr_s1k_{tag}", f"{a['wall_s'] * 0.5:.2f}")
+        # a 50k-file backlog is 25 passes of the 2000-row arena
+        put(f"sc_backlog_base_s_{tag}", f"{25 * b['wall_s']:.0f}")
+        put(f"sc_backlog_ptr_s_{tag}", f"{25 * a['wall_s']:.0f}")
+        put(f"sc_backlog_saved_s_{tag}", f"{25 * (b['wall_s'] - a['wall_s']):.0f}")
+
+    # images at the top rung: capacity per node, not just peak megabytes
+    for plan, pn in (("baseline", "imgbase"), ("pointer_first", "imgptr"),
+                     ("filter_first", "imgpush")):
+        d2 = (c.get(f"main|{plan}|images_x32|global|0.5")
+              or c.get(f"memory|{plan}|images_x32|global|0.5"))
+        if not d2 or not d2.get("n_ok"):
+            continue
+        put(f"sc_{pn}_s", f"{d2['wall_s']:.2f}")
+        put(f"sc_{pn}_pss", f"{d2['peak_rss_bytes']/1e6:.0f}")
+        # concurrent tasks of this shape that fit in the node, reserving 512 MB
+        put(f"sc_{pn}_slots", f"{(3850 - 512) / (d2['peak_rss_bytes']/1e6):.1f}")
+    put("sc_node_reserve_mb", "512")
+    # rows that actually reach the reducer at the x32 50% cell
+    _x32 = cell(c, "pointer_first", "images_x32", "global", 0.5, "main")
+    if _x32 and _x32.get("rows_out") is not None:
+        put("rows_x32_out", f"{int(_x32['rows_out'])}")
+    # throughput = concurrent tasks / task latency, normalised to the baseline;
+    # dividing only by slots would ignore that a faster task also finishes sooner
+    if all(k in d for k in ("sc_imgbase_slots", "sc_imgbase_s")):
+        base_thr = float(d["sc_imgbase_slots"]) / float(d["sc_imgbase_s"])
+        put("sc_imgbase_thr", "1.0")
+        for pn in ("imgpush", "imgptr"):
+            if f"sc_{pn}_slots" in d and f"sc_{pn}_s" in d:
+                thr = (float(d[f"sc_{pn}_slots"]) / float(d[f"sc_{pn}_s"])) / base_thr
+                put(f"sc_{pn}_thr", f"{thr:.1f}")
+    # concurrent audio workers at 10%, from the same node budget
+    for pn, key in (("audiobase", "sc_audio_base_pss_10"),
+                    ("audioptr", "sc_audio_ptr_pss_10")):
+        if key in d:
+            v = (3850 - 512) / float(d[key])
+            put(f"sc_{pn}_workers", f"{v:.0f}")
 
     # cold start: an explicit, dated snapshot (see the file's `provenance`);
     # falls back to nothing rather than inventing values if it is absent
@@ -764,11 +877,14 @@ def main() -> None:
     fig_architecture()
     fig_exchange(c)
     fig_time(c, "images_x32", "fig_time_large.pdf")
+    # Linear axis on purpose: the point of this figure is the *distance* between
+    # 1060 MB and 0.2 MB, and a log axis compresses 5300x into one tick spacing.
     fig_selectivity(c, "images_x32", "shuffled_bytes", "Exchange volume (MB)",
-                    "fig_shuffle_large.pdf", scale=1 / 1e6,
-                    floor=1e5)  # 0.1 MB floor so zero-volume plans stay visible
+                    "fig_shuffle_large.pdf", scale=1 / 1e6, logy=False,
+                    floor=0.0)
     fig_ladder(c)
     fig_ablation(c)
+    fig_scenario(c)
     fig_modalities(c)
     fig_blobsize(c)
     table_main(c)

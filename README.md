@@ -52,7 +52,24 @@ Everything is measured on a *warm session* (engine initialised once, shuffle
 directory re-created per run) except the `coldstart` experiment. Peak memory is
 proportional set size (PSS) of the whole process tree, sampled every 20 ms.
 
-## 3. Repository map
+## 3. Where the paper argues from
+
+The paper opens with three deployment shapes (Section 2) before any mechanism,
+because that is the decision a reader actually has to make:
+
+| Deployment | The measured number that decides it |
+| --- | --- |
+| Speech curation, 50k clips, loudness gate | exchange 441 MB -> 32.0 KB per 1k rows; 50k-clip backlog 48 s -> 13 s |
+| Photo re-encoding, per-shard quality gate | 20.2 concurrent 1060 MB tasks per node vs 7.3; 3.4x throughput |
+| Nightly job at the memory ceiling | 1060 MB task finishes at 458 MB peak on a 3.85 GB node; no external engine completes it |
+
+Every figure in that section is a cell in `results/tables/cells.json` rescaled
+arithmetically by `paper/make_figures.py` into `paper/numbers.typ`; the
+rescalings (25x backlog, tasks-per-node from a 3.85 GB budget less a 512 MB
+reservation) are stated in the paper, and the prose interpolates them rather
+than typing them. Section 2.4 says where each rescaling stops being trustworthy.
+
+## 4. Repository map
 
 | Path | What it is |
 | --- | --- |
@@ -66,7 +83,7 @@ proportional set size (PSS) of the whole process tree, sampled every 20 ms.
 | `bench/analyze.py`, `paper/make_figures.py` | Aggregation → tables and figures |
 | `bench/tests/` | Lifetime-rule unit tests and cross-engine correctness oracle |
 
-## 4. Plans under test
+## 5. Plans under test
 
 | Plan | Exchange carries | Materialises |
 | --- | --- | --- |
@@ -78,7 +95,7 @@ proportional set size (PSS) of the whole process tree, sampled every 20 ms.
 | `ray-postfilter` / `ray-prefilter` | blocks | after / before the exchange |
 | `dask` | partitions | after the shuffle |
 
-## 5. Data and honesty notes
+## 6. Data and honesty notes
 
 * All payloads are **real** files from COCO-2017 val (via `lightly-ai/coco128_yolo`),
   ESC-50 and public demo clips. Row-replayed tables (`images_x8/16/32`) scale the
@@ -94,7 +111,7 @@ proportional set size (PSS) of the whole process tree, sampled every 20 ms.
   and `runs.csv` are committed and are what every number in the paper derives
   from, so the PDF rebuilds without re-running the sweep.
 
-## 6. Licence / provenance
+## 7. Licence / provenance
 
 Prototype and harness: this repository.  Datasets retain their original licences
 (COCO, ESC-50, PyTorch Vision / MMAction2 demo assets).

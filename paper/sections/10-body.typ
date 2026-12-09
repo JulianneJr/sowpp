@@ -103,6 +103,160 @@ Daft or Ray Data are slow---on the small workload their engines are faster than
 our prototype (@sec:eng); the claim is about bytes and memory, which is what
 becomes the binding constraint as payloads grow.
 
+= Where this pays: three deployment shapes <sec:deploy>
+
+Before the mechanics, the shape of the decision. The rest of this paper is
+written for an engineer deciding whether to change an exchange, and three
+deployment shapes account for almost every multimodal shuffle we have measured: a
+curation backlog, a per-shard quality gate, and a nightly job large enough to hit
+a node's memory ceiling. Each subsection states the deployment, the measured
+number that decides it, and the unit that number is quoted in. Every figure is a cell from
+@sec:eval rescaled arithmetically; we have not measured a customer's cluster, and
+@sec:deploy-limits says exactly how far each rescaling can be trusted.
+
+== Speech-data curation: 50k clips, a loudness gate
+
+A curation job scans a vendor's speech corpus, keeps clips whose loudness clears
+a threshold, and writes features for the survivors. The scan is metadata-only:
+loudness is computed from a 44.1 kHz header and a few hundred samples, so the
+predicate never needs the whole #v("p50kb_audio") KB clip. The shuffle still moves it,
+because the payload is a column of the row being repartitioned.
+
+#figure(
+  table(
+    columns: (1.05fr, auto, auto, auto),
+    inset: (x: 3pt, y: 3.2pt),
+    align: (left, right, right, right),
+    stroke: none,
+    table.hline(stroke: 0.7pt),
+    table.header([*Metric*], [*Base*], [*Ptr-first*], [*Gain*]),
+    table.hline(stroke: 0.4pt),
+    [Traffic / 1k rows], [#v("sc_audio_base_mb1k_10") MB], [#v("sc_audio_ptr_kb1k_10") KB], [#x("sc_audio_base_mb1k_10", "sc_audio_ptr_kb1k_10")#sym.times],
+    [Time / 1k rows], [#v("sc_audio_base_s1k_10") s], [#v("sc_audio_ptr_s1k_10") s], [#x("sc_audio_base_s1k_10", "sc_audio_ptr_s1k_10")#sym.times],
+    [Peak PSS, 2k rows], [#v("sc_audio_base_pss_10") MB], [#v("sc_audio_ptr_pss_10") MB], [#x("sc_audio_base_pss_10", "sc_audio_ptr_pss_10")#sym.times],
+    [50k backlog, 10%], [#v("sc_backlog_base_s_10") s], [#v("sc_backlog_ptr_s_10") s], [#v("sc_backlog_saved_s_10") s],
+    [50k backlog, 50%], [#v("sc_backlog_base_s_50") s], [#v("sc_backlog_ptr_s_50") s], [#v("sc_backlog_saved_s_50") s],
+    table.hline(stroke: 0.7pt),
+  ),
+  caption: [A curation pass over ESC-50 audio (#v("rows_audio") clips,
+  #v("mb_audio") MB). Gain is the baseline/pointer-first ratio for the first three
+  rows and absolute seconds saved for the backlogs, which scale the measured
+  2k-row pass by 25. Baseline is Aura's column-agnostic exchange; the plans differ
+  only in what crosses it.],
+) <tab:scene-audio>
+
+The engineering reading is the last two rows. At a 10% gate this job needs
+#v("sc_backlog_ptr_s_10") s instead of #v("sc_backlog_base_s_10") s, and the
+saving is *the same in absolute seconds* at 50% (#v("sc_backlog_saved_s_50") s),
+because the cost a pointer removes is proportional to the payload that gets
+thrown away, not to the rows that survive. A team that re-times this job to run
+nightly gets the difference back as the interval between a corpus arriving and
+its features existing---and that interval is usually what a labelling queue is
+waiting on.
+
+The memory row is the one that changes the deployment, not the wall clock. At
+#v("sc_audio_base_pss_10") MB per pass the baseline fits #v("sc_audiobase_workers")
+concurrent workers on the node we measured (#v("node_gb") GB less a
+#v("sc_node_reserve_mb") MB reservation); at #v("sc_audio_ptr_pss_10") MB it fits
+#v("sc_audioptr_workers"). Same hardware, #x("sc_audioptr_workers", "sc_audiobase_workers")#sym.times
+the parallelism, because the reducer no longer holds a partition of audio it is
+about to drop.
+
+== Photo corpus re-encoding: the gate is per-partition
+
+A moderation pipeline keeps the images scoring in the top decile *of their own
+shard*, because the classifier is calibrated per collection day and a global
+threshold would silently drop an entire day's uploads. This is the
+partition-adaptive case from @sec:problem, and it is the one where no amount of
+optimiser work helps: the threshold does not exist until the rows have been
+routed. The gate keeps 10% and the payload of the other 90% has to be written,
+read and abandoned.
+
+On #v("mb_images_x32") MB of COCO images the column-agnostic exchange moves
+#v("baseexch_global_images_x32_05") MB to deliver #v("rows_x32_out") of
+#v("rows_images_x32") rows to the reducer;
+pointer-first moves #v("ptrexch_global_images_x32_05") MB. The end-to-end gain is
+only #x("basewall_global_images_x32_05", "ptrwall_global_images_x32_05")#sym.times
+(#v("basewall_global_images_x32_05") s to #v("ptrwall_global_images_x32_05") s),
+and we do not dress that up: on one node with a warm page cache, moving
+#v("mb_images_x32") MB is cheaper than decoding it. What changes is capacity.
+
+#figure(
+  table(
+    columns: (1.15fr, auto, auto, auto),
+    inset: (x: 3.5pt, y: 2.2pt),
+    align: (left, right, right, right),
+    stroke: none,
+    table.hline(stroke: 0.7pt),
+    table.header([*Per task*], [*Baseline*], [*Push-down*], [*Pointer*]),
+    table.hline(stroke: 0.4pt),
+    [Peak PSS], [#v("sc_imgbase_pss") MB], [#v("sc_imgpush_pss") MB], [#v("sc_imgptr_pss") MB],
+    [Tasks per node], [#v("sc_imgbase_slots")], [#v("sc_imgpush_slots")], [#v("sc_imgptr_slots")],
+    [Throughput], [#v("sc_imgbase_thr")#sym.times], [#v("sc_imgpush_thr")#sym.times], [#v("sc_imgptr_thr")#sym.times],
+    table.hline(stroke: 0.7pt),
+  ),
+  caption: [Capacity, not latency, is where the representation pays, on a
+  #v("mb_images_x32") MB task. "Tasks per node" is usable memory
+  (#v("node_gb") GB less a #v("sc_node_reserve_mb") MB reservation) divided by
+  measured peak PSS; throughput is tasks per node divided by measured task time,
+  normalised to the baseline. Push-down is Daft-class optimiser behaviour; it
+  cannot be applied to the partition-adaptive predicate in @sec:problem.],
+) <tab:scene-images>
+
+#figure(
+  image("/figures/fig_scenario.pdf", width: 100%),
+  caption: [The same numbers as @tab:scene-images, in the units a capacity review
+  uses. Left: concurrent #v("mb_images_x32") MB tasks a #v("node_gb") GB node
+  holds. Right: throughput relative to the baseline, which credits both the extra
+  concurrency and the #x("sc_imgbase_s", "sc_imgptr_s")#sym.times shorter task
+  time. Push-down is included to show what an optimiser alone buys.],
+) <fig:scenario>
+
+@fig:scenario is the same comparison in the two units a capacity review asks for.
+The same node runs
+#v("sc_imgptr_slots") of these tasks instead of #v("sc_imgbase_slots"), and each
+task also finishes in #x("sc_imgbase_s", "sc_imgptr_s")#sym.times less time, so
+throughput on a fixed fleet improves by #v("sc_imgptr_thr")#sym.times without
+buying hardware. Note the middle column. Row-wise push-down (A2) is the strongest
+thing a mature optimiser can do here, and it buys #v("sc_imgpush_thr")#sym.times:
+it still ships the payload of every row that survives, and at a 10% gate that is
+90% of the bytes you were hoping to save. The gap between
+#v("sc_imgpush_thr")#sym.times and #v("sc_imgptr_thr")#sym.times is what the
+exchange representation is worth on this workload, and it is the number to quote
+to whoever signs for the fleet.
+
+== The job that does not fit
+
+The third deployment is the one that decides architecture rather than tuning: a
+nightly job whose largest partition is #v("mb_images_x32") MB. On our
+#v("node_gb") GB node the column-agnostic plan finishes it in
+#v("sc_imgbase_s") s holding #v("sc_imgbase_pss") MB: one task at a time, no
+headroom for a co-tenant. The
+three general-purpose engines we tested do not finish it at all: Daft and Ray
+Data produced their last result at #v("ladder_daft_lastmb") MB of payload and
+Dask at #v("ladder_dask_lastmb") MB (@sec:ladder). Whatever the merits of their
+schedulers, a pipeline whose unit of work is #v("mb_images_x32") MB of payload
+cannot be scheduled on a node that size.
+
+A team hitting this wall has three options: shard the payload into smaller
+tasks (which multiplies per-task overhead and does not reduce total bytes),
+buy larger nodes (a capital expense recurring every time the corpus grows), or
+stop putting the payload in the row. Only the third changes the shape of the
+problem, and it is the one this paper measures.
+
+== How far these numbers travel <sec:deploy-limits>
+
+We have not measured a customer's cluster, and the rescalings above are
+arithmetic on one node's numbers. Three honest caveats. First, our exchange is a
+local file, so a distributed shuffle over a network would show a *larger* byte
+saving and a different decode-to-transfer ratio (@sec:threats); the direction of
+the error is in our favour on bytes and against us on latency. Second, the audio
+gain of #x("sc_audio_base_s_10", "sc_audio_ptr_s_10")#sym.times comes with a
+predicate that touches a few hundred samples; a filter that must decode the whole
+clip would compress that ratio, and the model in @sec:problem tells you by how
+much. Third, none of these deployments is a customer, and readers should rescale
+from the per-1k-row columns rather than adopt our 50k figure.
+
 = Background and Motivation
 
 == The pipeline shape
@@ -416,11 +570,14 @@ claims is either in this table or derivable from it.
 
 #figure(
   image("/figures/fig_shuffle_large.pdf", width: 100%),
-  caption: [Exchange volume versus selectivity at #v("mb_images_x32") MB of payload
-  (`images_x32`), pushable predicate. Pointer-first is flat at
-  #v("ptrexch_global_images_x32_05") MB regardless of selectivity; the baseline
-  moves #v("baseexch_global_images_x32_05") MB and the push-down ablation moves
-  only the surviving payload.]) <fig:exch>
+  caption: [Exchange volume versus selectivity at #v("mb_images_x32") MB of
+  payload (`images_x32`), pushable predicate, on a linear axis so the vertical
+  distance is the effect. Pointer-first is
+  #v("ptrexch_global_images_x32_05") MB at every selectivity measured; the
+  baseline moves #v("baseexch_global_images_x32_05") MB at all five, and the
+  push-down ablation tracks the surviving payload. Lines connect measured points
+  only; the pointer-first series has two because that pair was swept at 50% and
+  100%, which is where the configuration changes.]) <fig:exch>
 
 @fig:exch is the structural result. On #v("mb_images_x32") MB of payload the Aura
 baseline writes #v("baseexch_global_images_x32_05") MB through the exchange at
@@ -765,7 +922,7 @@ removes three orders of magnitude of payload movement
 (#v("baseexch_global_images_x32_05") MB to
 #v("ptrexch_global_images_x32_05") MB at #v("mb_images_x32") MB, measured on the
 column-agnostic baseline), keeps peak memory constant
-across a 16#sym.times range of payload volume
+across a #v("ladder_span")#sym.times range of payload volume
 (#v("ladder_ptr_rss_x2") MB to #v("ladder_ptr_rss_x32") MB) where the baseline
 grows to #v("ladder_base_rss_x32") MB, and keeps every configuration runnable
 where Daft, Ray Data and Dask produced no result at the largest rung.
@@ -784,3 +941,13 @@ a boundary result: it identifies the class of multimodal filters for which the
 exchange representation, not the execution engine, is the limiting factor, and it
 provides the two primitives---global pointers and reference counting---that make
 that class addressable.
+
+For the engineer who has to decide this quarter, the question is not whether the
+engine is fast; ours is slower on the small workload and we say so. It is whether
+the pipeline's unit of work is sized by the payload. If the filter's threshold is
+global and the payload is compressible, an optimiser gets most of the saving and
+ours is not needed: push-down buys #v("sc_imgpush_thr")#sym.times where we buy
+#v("sc_imgptr_thr")#sym.times. If the threshold is a property of the partition,
+push-down has no legal placement at all, and the node's memory ceiling---not the
+CPU---sets how large a task the cluster can run. That is the decision, and it can
+be made before anyone benchmarks a byte on your data.
