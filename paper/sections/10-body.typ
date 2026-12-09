@@ -838,6 +838,18 @@ optimise the columnar execution kernel, an orthogonal axis. Our result composes
 with all of this work: a payload-aware exchange would sit under their schedulers
 and kernels.
 
+*A note on what industry calls this problem.* Practitioners do not frame a
+multimodal shuffle as an exchange-representation question; they frame it as a
+storage-and-egress bill and a job that will not fit. Both are consequences of the
+same measurement, and neither is a claim this paper can make alone: the byte
+reduction in @sec:exch converts to money only after a deployment's own egress
+price and re-read rate are applied, and the capacity result in @tab:scene-images
+converts to hardware only against that deployment's task mix. What we can supply
+is the conversion factor---a measured #v("sc_imgptr_thr")#sym.times throughput
+gain from the representation alone, on a task whose payload is
+#v("mb_images_x32") MB---and the boundary condition under which it does not
+apply (@sec:deploy-limits).
+
 *Lazy evaluation and late materialisation.* Late materialisation is
 well-established in column stores and in lazy dataflow @hellerstein2012; the
 novelty here is not laziness but its interaction with *ownership*: a pointer that
