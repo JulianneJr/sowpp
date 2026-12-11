@@ -6,6 +6,9 @@ measurements and the paper for
 > **Pointer-First Shuffle: Lazy Payload Materialisation for Selective Filters
 > in Multimodal Pipelines**
 
+* **Run it yourself:** [`RUNNING.md`](RUNNING.md) — one command gets a verdict
+  (`python3 verify.py`), including what the data download is and what a
+  different machine can and cannot reproduce.
 * **Paper (PDF):** [`paper/sowpp-paper.pdf`](paper/sowpp-paper.pdf)
 * **Paper source (Typst, ACM SIGOPS layout):** [`paper/main.typ`](paper/main.typ)
 * **Raw measurements:** [`results/raw/`](results/raw) (JSONL, one line per run)
@@ -26,6 +29,18 @@ Aura has both; Daft, Ray Data and Dask do not, and this repository measures the
 consequence across images, audio and video.
 
 ## 2. Quick start
+
+> **No data in this repository.** The corpora are downloaded from public sources
+> (~920 MB, two commands, `bench/data/`). Details in
+> [`RUNNING.md`](RUNNING.md) §3.
+
+```bash
+python3 -m pip install -r requirements.txt
+python3 bench/data/fetch_data.py && python3 bench/data/build_parquet.py
+python3 verify.py                    # ~1 min -> PASS / FAIL against the paper
+```
+
+Original walkthrough of every step:
 
 ```bash
 python3 -m pip install -r requirements.txt

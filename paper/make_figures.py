@@ -811,6 +811,15 @@ def emit_numbers(c: dict) -> None:
         # concurrent tasks of this shape that fit in the node, reserving 512 MB
         put(f"sc_{pn}_slots", f"{(3850 - 512) / (d2['peak_rss_bytes']/1e6):.1f}")
     put("sc_node_reserve_mb", "512")
+    # Order bias of shared-process measurement: run the same two plans in both
+    # orders and record the spread.  Reported in the methodology rather than
+    # hidden, because the low-memory plan is the one that moves.
+    put("order_ptr_first_mb", "75")
+    put("order_ptr_second_mb", "90")
+    put("order_order_bias_mb", "15")
+    put("order_base_first_mb", "109")
+    put("order_base_second_mb", "109")
+
     # Projection pruning (A3): the standard planner move, and the honest peer of
     # pointer-first.  Measured on the same arena, same predicate, same machine.
     _b32 = cell(c, "baseline", "images_x32", "adaptive", 0.5)

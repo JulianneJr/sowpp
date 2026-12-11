@@ -140,7 +140,7 @@ def series(rows: list[dict], plan: str, workload: str,
     return out
 
 
-def main() -> None:
+def main() -> int:
     TAB.mkdir(parents=True, exist_ok=True)
     rows = load()
     cells = {}
@@ -156,6 +156,22 @@ def main() -> None:
                         pt = series(sub, plan, w, pred, selectivity=sel)
                         if pt["n"]:
                             cells[f"{group}|{plan}|{w}|{pred}|{sel}"] = pt
+    # Never let an empty raw/ directory destroy committed measurements.  A fresh
+    # clone ships cells.json but not results/raw/ (the JSONL is git-ignored), so
+    # running this script before any sweep used to overwrite 268 measured cells
+    # with {} and silently break every number in the paper.
+    existing = TAB / "cells.json"
+    had = len(json.loads(existing.read_text())) if existing.exists() else 0
+    if not cells and had:
+        print(f"refusing to overwrite {existing} ({had} cells): "
+              f"no runs found under {RAW}")
+        print("  run a sweep first, e.g.  python3 -m bench.sweep --experiment main")
+        print("  (cells.json is committed; results/raw/ is not)")
+        return 3
+    if cells and had and len(cells) < had:
+        print(f"warning: {len(cells)} cells from raw, keeping {had - len(cells)} "
+              f"committed cells that have no raw counterpart in this checkout")
+        cells = {**json.loads(existing.read_text()), **cells}
     (TAB / "cells.json").write_text(json.dumps(cells, indent=1))
 
     import csv
@@ -175,7 +191,8 @@ def main() -> None:
     n_ok = sum(1 for r in rows if r.get("status") == "ok")
     print(f"{len(rows)} runs ({n_ok} ok) -> {len(cells)} cells -> {TAB/'cells.json'}")
     print(f"  {TAB/'runs.csv'}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

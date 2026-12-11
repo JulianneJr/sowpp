@@ -60,11 +60,20 @@ This paper asks a narrow systems question:
 We answer it on Aura, a multimodal engine that already provides the two
 primitives the answer requires: a *global blob pointer* that is valid on any
 executor, and *reference counting* that ties a payload's lifetime to the number
-of live pointers to it. Our prototype is an operator-layer implementation: we do
-not touch Aura's distributed shuffle transport, and we say so throughout. What we
-implement is the semantics a payload-aware exchange needs, and we measure it
-against the strongest available alternatives, implemented through their public
-APIs only.
+of live pointers to it.
+
+It is worth separating two questions that are easy to confuse, because the answer
+to one is much stronger than the answer to the other. *Is pointer-first shuffle
+the right exchange representation for a payload-heavy selective filter?* We can
+answer that with measurements, on this machine, against the strongest
+alternatives we could build through their public APIs. *Is our implementation as
+fast as Aura's production engine would be?* No, and nothing here claims it: the
+prototype is a single-node operator layer in Python, its transport is a local
+file, and its throughput is that of a few hundred lines rather than a tuned
+runtime. What we implement is the *semantics* a payload-aware exchange needs, and
+what we measure is the *difference those semantics make*, holding the execution
+engine fixed on both sides. That difference is the transferable result; the
+absolute numbers are not, and @sec:threats says so explicitly.
 
 == Contributions
 
@@ -77,10 +86,10 @@ APIs only.
   reclamation steps, including the lifetime rules that make dropping a row safe
   (@sec:design), implemented as a vectorised, morsel-streamed pipeline.
 * *A measurement methodology for payload-heavy shuffles.* We report exchange
-  volume, decoded bytes, and peak memory of the process tree; we run each
-  configuration in a fresh process and re-create the shuffle directory between
-  runs; and we bound every configuration in time, so that a run which cannot
-  complete becomes a recorded non-result rather than an open-ended hang
+  volume, decoded bytes, and peak memory of the process tree; we re-create the
+  shuffle directory between runs, bound every configuration in time so that a
+  run which cannot complete becomes a recorded non-result rather than an
+  open-ended hang, and report the residual allocator effect we could not remove
   (@sec:method).
 * *An evaluation that separates where the technique wins from where it does
   not.* On #v("mb_images_x32") MB of COCO images with a pushable predicate at 50% selectivity,
@@ -608,8 +617,9 @@ images, audio and video (`bench/aura/udf.py`), and no changes to any external
 engine. Frames are length-prefixed and parsed into NumPy arrays; the predicate is
 a vectorised comparison; payloads are fetched with batched `os.pread` calls
 against an arena file, the single-node stand-in for Aura's distributed object
-store. A configuration runs in a fresh process, so allocator state never leaks
-between measurements.
+store. Configurations share one process, so a run inherits the allocator's
+high-water mark from the runs before it; @sec:method measures that bias rather
+than claiming it away.
 
 = Evaluation <sec:eval>
 
@@ -643,6 +653,22 @@ APIs only; no source was modified.
 initialised once and the configuration matrix runs back-to-back, with the shuffle
 directory deleted and re-created before each run. Cold-start cost is measured
 separately. Each configuration runs at least twice and we report medians.
+
+*Allocator carry-over, and how large it is.* Because a warm session runs
+configurations in **one process**, a run inherits the allocator's high-water mark
+from the runs before it. This does not affect the external engines, which we
+drive as child processes, but Aura's operator runs in the harness process, so the
+bias is ours to report. We measured it by running the same two plans in both
+orders: pointer-first peaks at #v("order_ptr_first_mb") MB when it runs first and
+#v("order_ptr_second_mb") MB when it runs after the baseline, a
+#v("order_order_bias_mb") MB carry-over. The baseline itself is unmoved
+(#v("order_base_first_mb") and #v("order_base_second_mb") MB) because it already
+sits at the high-water mark, which means the bias runs *against* our claim: the
+plans we compare against are under-counted relative to the plan we argue for. It
+is smaller than every separation we report (the narrowest is
+#v("ladder_ptr_rss_x16") MB against #v("ladder_base_rss_x16") MB in
+@fig:ladder), but it is present, and a reader who wants it removed can run one
+configuration per process at the cost of roughly ten times the wall time.
 
 *Memory.* Peak memory is the maximum of the summed *proportional set size* (PSS)
 of the process tree, sampled every 20 ms. PSS is the only definition that can be

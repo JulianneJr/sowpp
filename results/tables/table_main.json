@@ -46,28 +46,6 @@
  {
   "predicate": "global",
   "workload": "images_x2",
-  "plan": "projection_prune",
-  "sel": 0.1,
-  "n": 1,
-  "n_ok": 1,
-  "wall": 0.4425560290000021,
-  "rss": 435138560,
-  "exch": 25600
- },
- {
-  "predicate": "global",
-  "workload": "images_x2",
-  "plan": "projection_prune",
-  "sel": 0.5,
-  "n": 1,
-  "n_ok": 1,
-  "wall": 1.550296114000048,
-  "rss": 433404928,
-  "exch": 25600
- },
- {
-  "predicate": "global",
-  "workload": "images_x2",
   "plan": "pointer_first_eager",
   "sel": 0.1,
   "n": 2,
@@ -306,28 +284,6 @@
   "wall": 0.48690445400006865,
   "rss": 110940160.0,
   "exch": 32250367.0
- },
- {
-  "predicate": "adaptive",
-  "workload": "images_x2",
-  "plan": "projection_prune",
-  "sel": 0.1,
-  "n": 1,
-  "n_ok": 1,
-  "wall": 0.5154967849999821,
-  "rss": 424131584,
-  "exch": 25600
- },
- {
-  "predicate": "adaptive",
-  "workload": "images_x2",
-  "plan": "projection_prune",
-  "sel": 0.5,
-  "n": 1,
-  "n_ok": 1,
-  "wall": 1.8126802939999607,
-  "rss": 442735616,
-  "exch": 25600
  },
  {
   "predicate": "adaptive",

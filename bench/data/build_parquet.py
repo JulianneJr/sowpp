@@ -231,10 +231,15 @@ def main() -> None:
     (root / "metrics.json").write_text(json.dumps(out, indent=1))
     print("\ncorpus summary")
     for st in out["stats"]:
-        pb = st.get("payload_bytes", 0)
-        print(f"  {st['table']:14s} rows={st.get('rows')!s:>6s} "
-              f"payload={pb/1e6:9.2f} MB  p50={st.get('payload_p50', 0):>9,d} B "
-              f"max={st.get('payload_max', 0):>9,d} B")
+        pb = st.get("payload_bytes") or 0
+        # replay tables (images_x*) carry no per-row stats of their own; they
+        # duplicate a measured table, so p50/max are legitimately absent
+        p50 = st.get("payload_p50")
+        pmax = st.get("payload_max")
+        p50_s = f"{p50:>9,d} B" if isinstance(p50, int) else f"{'--':>11s}"
+        max_s = f"{pmax:>9,d} B" if isinstance(pmax, int) else f"{'--':>11s}"
+        print(f"  {st['table']:14s} rows={st.get('rows', 0)!s:>6s} "
+              f"payload={pb/1e6:9.2f} MB  p50={p50_s} max={max_s}")
     print("wrote", root / "metrics.json")
 
 
